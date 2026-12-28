@@ -1,6 +1,6 @@
-"""Command line: `epoch-gate init | check | serve | watch | report`.
+"""Command line: `epoch-gate demo | init | check | serve | watch | report`.
 
-The database comes from EPOCH_DSN.
+The database comes from EPOCH_DSN. Only the demo starts its own.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from mcp.server.stdio import stdio_server
 from .catalog import check_contract, key_type
 from .contract import Contract, ContractError, is_storable_text, load_contracts
 from .db import OldLedger, create_pool, install
+from .demo import NoDemo, own_database, play
 from .gate import Gate
 from .report import as_text, build_report
 from .server import build_server
@@ -38,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
         prog="epoch-gate", description="Guarded writes for agents. Set EPOCH_DSN."
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("demo", help="show a refused refund that comes back, without any setup")
     commands.add_parser("init", help="create the epoch schema")
     check = commands.add_parser("check", help="check contracts against the database")
     serve = commands.add_parser("serve", help="serve the contracts as MCP tools over stdio")
@@ -103,9 +105,24 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
         await pool.close()
 
 
+def _demo() -> int:
+    try:
+        with own_database() as dsn:
+            asyncio.run(play(dsn))
+    except NoDemo as reason:
+        print(reason, file=sys.stderr)
+        return 1
+    print("A script played the customer, the shop and the agent. The tools, the replies and the")
+    print("database were real, and the database is deleted again.\n")
+    print("Try it with your own agent: https://github.com/BBahtiri/epoch#use-your-own-agent")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+    if args.command == "demo":
+        return _demo()
     dsn = os.environ.get("EPOCH_DSN")
     if not dsn:
         print("Set EPOCH_DSN to the PostgreSQL connection string.", file=sys.stderr)

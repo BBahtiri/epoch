@@ -74,9 +74,34 @@ And you have two commands: `epoch-gate watch` tests the refusals every minute, a
 
 ## Try it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) and
-[uv](https://docs.astral.sh/uv/), which gets Epoch from [PyPI](https://pypi.org/project/epoch-gate/)
-and runs it. The clone is only for the example. This starts a database with one order:
+You need [uv](https://docs.astral.sh/uv/), which gets Epoch from
+[PyPI](https://pypi.org/project/epoch-gate/) and runs it. This plays the story above in a few
+seconds, without an agent or a database of your own:
+
+```sh
+uvx "epoch-gate[demo]" demo
+```
+
+A script plays the agent, and Epoch's replies are real:
+
+```text
+1. A customer asks for $70 back. The agent asks Epoch first.
+   -> {"allowed": false, "failing": ["HOLD"]}
+2. The shop lifts the hold. Nobody tells the agent, so without Epoch it ends here.
+3. Epoch tests every no again, and the reason for this one is gone.
+4. The agent asks whether there is anything to follow up.
+   -> {"found": true, "key": "ord-7", "args": {"amount_minor": 7000}}
+5. The customer still wants the money, so the agent pays.
+   -> {"status": "COMMITTED"}
+```
+
+The demo downloads a small PostgreSQL of about 25 MB, starts it and deletes its data at the end. On
+Linux and macOS, run it as a normal user, because PostgreSQL does not run as root.
+
+### Use your own agent
+
+You also need [Docker](https://docs.docker.com/get-started/get-docker/). The clone is only for the
+example. This starts a database with one order:
 
 ```sh
 git clone https://github.com/BBahtiri/epoch && cd epoch
@@ -163,7 +188,7 @@ action needs a contract instead of new code. All numbers and their weak points a
 - **It never pays by itself.** A no that comes back goes to the agent, which is told to ask the
   customer first. Then everything is checked again.
 - **The agent must not have its own database access.** Otherwise it can write around Epoch.
-- **It is young.** This is version 0.2.0. Try it on a copy of your data before you rely on it.
+- **It is young.** This is version 0.3.0. Try it on a copy of your data before you rely on it.
 
 ## More detail
 
