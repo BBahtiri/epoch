@@ -68,7 +68,7 @@ async def pool(shop):
 
 @pytest.fixture(scope="session")
 def contracts():
-    return load_contracts(SHOP / "contracts")
+    return {**load_contracts(SHOP / "contracts"), **load_contracts(SHOP / "capped")}
 
 
 @pytest.fixture

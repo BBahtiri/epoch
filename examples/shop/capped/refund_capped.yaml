@@ -1,3 +1,6 @@
+# For a shop that keeps no balance column: refunds are capped by their sum instead.
+# Use this in place of refund_reserve, never beside it. Limits and duplicate checks apply
+# per contract, so two contracts that pay out the same money can each pay it in full.
 name: refund_capped
 description: Record a refund, keeping all refunds of an order within its total.
 target: {table: shop.orders, key: order_id}

@@ -8,8 +8,8 @@ another system may have changed the order, and a lost reply may make the agent s
 write again. Epoch Gate checks both inside the database transaction that does the write.
 
 **Status:** first milestone. The benchmark that decides whether to continue says
-**stop and rethink**: every correctness scenario passes, but with 20 concurrent clients Epoch
-is slower than the allowed limit. See [Measured results](#measured-results).
+**stop and rethink**: every correctness scenario passes, but with 20 concurrent clients the
+worst of three runs is over the speed limit. See [Measured results](#measured-results).
 
 ## How it works
 
@@ -26,8 +26,8 @@ current facts and a new receipt), `REJECTED` (a limit) or `ERROR`. Sending the i
 again returns the first outcome and writes nothing.
 
 The contract for the example is [`refund_reserve.yaml`](examples/shop/contracts/refund_reserve.yaml).
-[`refund_capped.yaml`](examples/shop/contracts/refund_capped.yaml) shows a limit on the sum of
-child rows.
+[`refund_capped.yaml`](examples/shop/capped/refund_capped.yaml) is the alternative for a shop
+with no balance column: it limits the sum of the refunds. Use one or the other.
 
 ## Five-minute start
 
@@ -67,6 +67,9 @@ Ask the agent to refund $70 on order `ord-7`.
 
 - `epoch-gate init` creates the `epoch` schema. Run it once, as a role that may create it.
 - `--principal` is who the server writes as. Duplicates are detected per principal.
+- Limits and duplicate checks apply per contract. Two contracts that write the same money need
+  the same limits, or together they can exceed them.
+- Give amounts a `minimum`. Without one, a negative amount passes a limit and adds credit.
 - The agent must not have the connection string. Anything with direct database access can
   write around the gate.
 - The serving role needs these grants, plus what `epoch-gate check` reports for your own
@@ -79,6 +82,8 @@ Ask the agent to refund $70 on order `ord-7`.
   ```
 
 - Nothing deletes old receipts or operations yet, so both tables only grow.
+- If the database does not answer within 10 seconds, the server drops the connection and says
+  that the outcome is unknown, or that the read failed.
 
 PostgreSQL 16 or newer, Python 3.12 or newer.
 
@@ -86,7 +91,7 @@ PostgreSQL 16 or newer, Python 3.12 or newer.
 
 | Guaranteed for writes through Epoch | Condition |
 | --- | --- |
-| No limit in the contract is exceeded | For balances: always. For caps: other systems may insert child rows safely, but may not raise existing ones |
+| No limit in the contract is exceeded | For balances: always. For caps: other systems may insert child rows safely, but may not raise existing ones. `check` refuses a cap when row-level security could hide child rows |
 | Every guarded fact still equals what the agent was shown | Also when other systems changed it, with or without a version column. A value that changed and changed back counts as equal |
 | Sending the identical call again never writes twice | Always. If receipts are deleted, the call is refused |
 | Change, record and outcome are saved together or not at all | They are in the same database |
@@ -116,16 +121,19 @@ over three runs:
 
 | Clients | Added | Limit |
 | --- | --- | --- |
-| 1 | 0.2 to 2.4 ms | under 10 ms |
-| 5 | 3.0 to 3.7 ms | under 10 ms |
-| 20 | **9.8 to 10.7 ms** | under 10 ms |
+| 1 | 1.9 to 2.7 ms | under 10 ms |
+| 5 | 2.5 to 3.3 ms | under 10 ms |
+| 20 | **9.0 to 12.5 ms** | under 10 ms |
 
 What to keep in mind when reading this:
 
-- **The speed limit is missed at 20 clients.** Epoch sends 17 statements for a read and a
-  write, `locked_sql` sends 10. All 20 clients share one Python process here, and a separate
-  check showed it using a full CPU core for both, so the times at 20 clients are mostly
-  waiting for that process.
+- **At 20 clients the result is on the line, and the fixed rule (worst run) fails it.** An
+  earlier run of this benchmark gave 9.8 to 10.7 ms, and a separate measurement during review
+  ranged from 7.0 to 14.3 ms, both with one shared process and with one process per client.
+  This setup cannot settle whether Epoch is above or below 10 ms.
+- Epoch sends 17 statements for a read and a write, `locked_sql` sends 10. All 20 clients
+  share one Python process here, and a separate check showed it using a full CPU core for
+  both, so the times at 20 clients are mostly waiting for that process.
 - A hand-written write that also required `status = 'delivered'` would accept nothing in the
   changed-status scenario either. What Epoch adds is that the contract names the facts, and
   they are compared with what this agent was actually shown.

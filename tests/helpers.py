@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 import asyncpg
 
@@ -67,6 +68,51 @@ async def locked_by_another_system(query: str = "select * from shop.orders for u
     finally:
         await transaction.rollback()
         await conn.close()
+
+
+class SilentNetwork:
+    """A relay to the database that can stop passing anything on, as a dead network does."""
+
+    def __init__(self) -> None:
+        self.silent = False
+        self._writers: list[asyncio.StreamWriter] = []
+
+    async def __aenter__(self) -> "SilentNetwork":
+        target = urlsplit(DSN)
+        self._to = (target.hostname, target.port)
+        self._server = await asyncio.start_server(self._relay, "127.0.0.1", 0)
+        login = target.netloc.rpartition("@")[0]
+        port = self._server.sockets[0].getsockname()[1]
+        self.dsn = target._replace(netloc=f"{login}@127.0.0.1:{port}").geturl()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self._server.close()
+        for writer in self._writers:
+            writer.transport.abort()  # so the database rolls back what was left open
+
+    async def _relay(self, reader, writer) -> None:
+        up_reader, up_writer = await asyncio.open_connection(*self._to)
+        self._writers += [writer, up_writer]
+        await asyncio.gather(
+            self._pass_on(reader, up_writer),
+            self._pass_on(up_reader, writer),
+            return_exceptions=True,
+        )
+
+    async def _pass_on(self, source, sink) -> None:
+        while data := await source.read(65536):
+            if not self.silent:
+                sink.write(data)
+        sink.close()
+
+
+async def answered(call, within: float = 8):
+    """The finished task of `call`. A plain timeout would hang too: it waits for the cancel."""
+    task = asyncio.ensure_future(call)
+    done, _ = await asyncio.wait([task], timeout=within)
+    assert done, f"no answer after {within} s"
+    return task
 
 
 class _Other:

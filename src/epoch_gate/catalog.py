@@ -179,6 +179,11 @@ class _Checker:
                 continue
             if isinstance(target, _Table):
                 await self._check_lock(contract, target, table, cap)
+            if await self.conn.fetchval("select row_security_active($1::oid)", table.oid):
+                self.problems.append(
+                    f"cap {cap.code} cannot be trusted: row-level security on {cap.table} "
+                    "can hide rows from this role"
+                )
             for column in (cap.sum, cap.match):
                 if self.has_column(table, column):
                     await self.privilege(table, column, "SELECT")
@@ -193,9 +198,11 @@ class _Checker:
         if key not in target.columns or cap.match not in child.columns:
             return  # already reported
         locks = await self.conn.fetchval(
-            "select exists (select 1 from pg_constraint where contype = 'f' "
-            "and not condeferrable and conrelid = $1::oid and confrelid = $2::oid "
-            "and conkey = array[$3::smallint] and confkey = array[$4::smallint])",
+            "select exists (select 1 from pg_constraint as c where c.contype = 'f' "
+            "and not c.condeferrable and c.conrelid = $1::oid and c.confrelid = $2::oid "
+            "and c.conkey = array[$3::smallint] and c.confkey = array[$4::smallint] "
+            # From PostgreSQL 18 a key can be declared but not enforced, and locks nothing.
+            "and coalesce((to_jsonb(c) ->> 'conenforced')::boolean, true))",
             child.oid,
             target.oid,
             child.columns[cap.match].number,

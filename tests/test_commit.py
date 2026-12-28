@@ -120,6 +120,11 @@ async def test_decimal_and_time_facts_are_guarded(pool, typed, change):
         "create function shop.no() returns trigger language plpgsql as "
         "$$ begin raise exception 'closed'; end $$; "
         "create trigger no before insert on shop.refunds for each row execute function shop.no()",
+        # A trigger that skips the row raises nothing, so only the row count shows it.
+        "create function shop.skip() returns trigger language plpgsql as "
+        "$$ begin return null; end $$; "
+        "create trigger skip before insert on shop.refunds "
+        "for each row execute function shop.skip()",
     ],
 )
 async def test_database_refusal(pool, contracts, refusal):

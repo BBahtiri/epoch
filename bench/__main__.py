@@ -62,6 +62,7 @@ async def _environment(pool: asyncpg.Pool) -> list[str]:
         f"- Python {platform.python_version()}, {platform.system()} {platform.release()}, "
         f"{os.cpu_count()} CPUs",
         "- Database and clients on the same machine, so there is no network time in these numbers",
+        "- All clients share one Python process, and a p99 can move by several ms between runs",
     ]
 
 

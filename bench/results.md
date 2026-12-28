@@ -1,18 +1,19 @@
 # Benchmark results
 
-Run on 2026-12-28 06:02 UTC with `python -m bench --clients 1 5 20 --cycles 2000 --repeat 3`.
+Run on 2026-12-28 07:07 UTC with `python -m bench --clients 1 5 20 --cycles 2000 --repeat 3`.
 
 ## Verdict
 
 **Stop and rethink.**
 
-- Epoch adds 10.7 ms at p99 with 20 clients (limit: under 10 ms)
+- Epoch adds 12.5 ms at p99 with 20 clients (limit: under 10 ms)
 
 ## Where it ran
 
 - PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1), fsync=on, synchronous_commit=on, full_page_writes=on, shared_buffers=128MB, max_connections=100
 - Python 3.13.18, Linux 6.18.44-fc-v5796, 4 CPUs
 - Database and clients on the same machine, so there is no network time in these numbers
+- All clients share one Python process, and a p99 can move by several ms between runs
 
 ## Scenarios
 
@@ -60,47 +61,47 @@ One cycle is one read and one write. Each client has an order of its own.
 
 | Run | Clients | Arm | p50 ms | p95 ms | p99 ms | Cycles/s |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 1 | unguarded | 0.6 | 0.8 | 1.0 | 1653 |
-| 1 | 1 | locked_sql | 0.8 | 1.3 | 1.8 | 1092 |
-| 1 | 1 | exact_version | 0.7 | 0.9 | 1.3 | 1419 |
-| 1 | 1 | epoch | 2.4 | 3.4 | 3.9 | 399 |
-| 1 | 5 | unguarded | 1.5 | 2.0 | 2.6 | 3166 |
-| 1 | 5 | locked_sql | 2.1 | 2.7 | 3.0 | 2283 |
-| 1 | 5 | exact_version | 1.6 | 1.9 | 2.1 | 3110 |
-| 1 | 5 | epoch | 4.0 | 5.1 | 6.0 | 1223 |
-| 1 | 20 | unguarded | 4.9 | 6.0 | 6.4 | 4003 |
-| 1 | 20 | locked_sql | 6.6 | 8.4 | 8.8 | 2933 |
-| 1 | 20 | exact_version | 5.7 | 7.9 | 10.3 | 3265 |
-| 1 | 20 | epoch | 14.3 | 17.9 | 19.2 | 1366 |
-| 2 | 1 | unguarded | 0.7 | 1.1 | 1.5 | 1397 |
-| 2 | 1 | locked_sql | 0.9 | 1.3 | 1.7 | 1070 |
-| 2 | 1 | exact_version | 0.7 | 1.0 | 1.5 | 1394 |
-| 2 | 1 | epoch | 2.5 | 3.5 | 4.2 | 399 |
-| 2 | 5 | unguarded | 1.5 | 1.9 | 2.4 | 3277 |
-| 2 | 5 | locked_sql | 2.0 | 2.5 | 2.8 | 2405 |
-| 2 | 5 | exact_version | 1.6 | 2.2 | 2.8 | 2917 |
-| 2 | 5 | epoch | 4.1 | 6.2 | 6.6 | 1108 |
-| 2 | 20 | unguarded | 4.7 | 5.0 | 5.2 | 4210 |
-| 2 | 20 | locked_sql | 6.6 | 7.0 | 7.9 | 2975 |
-| 2 | 20 | exact_version | 5.6 | 6.4 | 6.9 | 3543 |
-| 2 | 20 | epoch | 13.9 | 17.5 | 18.6 | 1405 |
-| 3 | 1 | unguarded | 0.6 | 1.1 | 1.4 | 1454 |
-| 3 | 1 | locked_sql | 0.9 | 1.8 | 3.8 | 934 |
-| 3 | 1 | exact_version | 0.7 | 1.2 | 1.6 | 1298 |
-| 3 | 1 | epoch | 2.4 | 3.4 | 3.9 | 396 |
-| 3 | 5 | unguarded | 1.4 | 1.8 | 2.2 | 3430 |
-| 3 | 5 | locked_sql | 2.0 | 2.3 | 2.5 | 2488 |
-| 3 | 5 | exact_version | 1.6 | 2.1 | 2.6 | 2968 |
-| 3 | 5 | epoch | 4.1 | 5.4 | 6.2 | 1169 |
-| 3 | 20 | unguarded | 5.3 | 6.8 | 7.2 | 3670 |
-| 3 | 20 | locked_sql | 6.8 | 7.8 | 8.4 | 2899 |
-| 3 | 20 | exact_version | 5.7 | 6.9 | 8.7 | 3410 |
-| 3 | 20 | epoch | 14.0 | 17.0 | 18.2 | 1398 |
+| 1 | 1 | unguarded | 0.6 | 0.8 | 1.1 | 1581 |
+| 1 | 1 | locked_sql | 0.8 | 1.1 | 1.5 | 1158 |
+| 1 | 1 | exact_version | 0.7 | 0.9 | 1.2 | 1424 |
+| 1 | 1 | epoch | 2.5 | 3.7 | 4.2 | 383 |
+| 1 | 5 | unguarded | 1.4 | 1.5 | 1.7 | 3626 |
+| 1 | 5 | locked_sql | 1.9 | 2.2 | 2.5 | 2607 |
+| 1 | 5 | exact_version | 1.7 | 2.2 | 2.5 | 2828 |
+| 1 | 5 | epoch | 4.5 | 5.0 | 5.7 | 1105 |
+| 1 | 20 | unguarded | 4.8 | 5.2 | 5.5 | 4146 |
+| 1 | 20 | locked_sql | 6.7 | 7.9 | 8.6 | 2934 |
+| 1 | 20 | exact_version | 5.5 | 5.9 | 6.4 | 3600 |
+| 1 | 20 | epoch | 15.4 | 16.7 | 17.6 | 1293 |
+| 2 | 1 | unguarded | 0.6 | 0.8 | 1.0 | 1605 |
+| 2 | 1 | locked_sql | 0.8 | 1.0 | 1.3 | 1204 |
+| 2 | 1 | exact_version | 0.7 | 0.8 | 1.1 | 1447 |
+| 2 | 1 | epoch | 2.3 | 2.9 | 3.3 | 430 |
+| 2 | 5 | unguarded | 1.4 | 1.7 | 2.0 | 3506 |
+| 2 | 5 | locked_sql | 2.0 | 2.2 | 2.7 | 2414 |
+| 2 | 5 | exact_version | 1.7 | 2.2 | 2.5 | 2840 |
+| 2 | 5 | epoch | 4.3 | 5.2 | 5.9 | 1138 |
+| 2 | 20 | unguarded | 5.3 | 5.7 | 6.2 | 3776 |
+| 2 | 20 | locked_sql | 7.0 | 7.6 | 8.9 | 2823 |
+| 2 | 20 | exact_version | 5.9 | 6.9 | 7.8 | 3329 |
+| 2 | 20 | epoch | 16.6 | 19.8 | 20.9 | 1186 |
+| 3 | 1 | unguarded | 0.6 | 0.7 | 0.9 | 1655 |
+| 3 | 1 | locked_sql | 0.8 | 1.0 | 1.4 | 1186 |
+| 3 | 1 | exact_version | 0.6 | 0.8 | 0.9 | 1506 |
+| 3 | 1 | epoch | 2.3 | 2.9 | 3.3 | 434 |
+| 3 | 5 | unguarded | 1.5 | 1.8 | 2.3 | 3266 |
+| 3 | 5 | locked_sql | 2.0 | 2.4 | 2.9 | 2432 |
+| 3 | 5 | exact_version | 1.6 | 1.8 | 2.2 | 3151 |
+| 3 | 5 | epoch | 4.3 | 4.8 | 5.4 | 1164 |
+| 3 | 20 | unguarded | 5.2 | 5.5 | 5.7 | 3830 |
+| 3 | 20 | locked_sql | 6.9 | 7.2 | 8.0 | 2876 |
+| 3 | 20 | exact_version | 5.9 | 6.3 | 7.1 | 3382 |
+| 3 | 20 | epoch | 16.6 | 18.4 | 20.6 | 1199 |
 
 Added by Epoch at p99, compared with locked SQL. The verdict uses the worst run.
 
 | Clients | Run 1 | Run 2 | Run 3 |
 | --- | --- | --- | --- |
-| 1 | +2.1 ms | +2.4 ms | +0.2 ms |
-| 5 | +3.0 ms | +3.7 ms | +3.7 ms |
-| 20 | +10.5 ms | +10.7 ms | +9.8 ms |
+| 1 | +2.7 ms | +2.0 ms | +1.9 ms |
+| 5 | +3.2 ms | +3.3 ms | +2.5 ms |
+| 20 | +9.0 ms | +12.0 ms | +12.5 ms |

@@ -1,11 +1,21 @@
 import asyncio
 
 import asyncpg
+import helpers
 import pytest
 from conftest import RAW
-from helpers import fail_at, locked_by_another_system, refund, refunds, sql
+from helpers import (
+    SilentNetwork,
+    answered,
+    fail_at,
+    locked_by_another_system,
+    refund,
+    refunds,
+    sql,
+)
 
 from epoch_gate.contract import parse_contract
+from epoch_gate.db import create_pool
 from epoch_gate.gate import Gate
 
 
@@ -122,3 +132,47 @@ async def test_schema_change_after_the_read_is_refused(pool, contracts):
     o = await refund(g, 100, r.receipt_id)
     assert (o.status, o.code) == ("ERROR", "DB_REFUSED")
     assert await refunds(pool) == []
+
+
+async def test_a_silent_network_is_answered_not_waited_for(pool, contracts):
+    async with SilentNetwork() as network:
+        relayed = await create_pool(network.dsn)
+
+        async def fault(point):
+            if point == "before_commit":
+                network.silent = True
+
+        gate = Gate(relayed, contracts, "a", deadline_s=1, fault=fault)
+        try:
+            receipt = (await gate.read("refund_reserve", "ord-7")).receipt_id
+            commit = await answered(refund(gate, 100, receipt))
+            assert commit.result().code == "OUTCOME_UNKNOWN"
+            read = await answered(gate.read("refund_reserve", "ord-7"))
+            assert read.exception() is not None
+        finally:
+            relayed.terminate()
+
+
+async def test_a_locked_table_does_not_hold_a_read_forever(pool, contracts):
+    gate = Gate(pool, contracts, "a", deadline_s=1)
+    async with locked_by_another_system("lock table shop.orders in access exclusive mode"):
+        read = await answered(gate.read("refund_reserve", "ord-7"))
+        assert read.exception() is not None
+        await asyncio.sleep(0.3)
+        waiting = await pool.fetchval(  # the database must have given up too
+            "select count(*) from pg_stat_activity "
+            "where datname = current_database() and wait_event_type = 'Lock'"
+        )
+        assert waiting == 0
+    assert (await gate.read("refund_reserve", "ord-7")).found
+
+
+async def test_no_free_connection_is_busy(pool, contracts):
+    one = await create_pool(helpers.DSN, max_size=1)
+    try:
+        async with one.acquire():
+            gate = Gate(one, contracts, "a", deadline_s=0.5)
+            commit = await answered(gate.commit("refund_reserve", "rcpt_x", {"amount_minor": 1}))
+            assert commit.result().code == "BUSY"
+    finally:
+        one.terminate()

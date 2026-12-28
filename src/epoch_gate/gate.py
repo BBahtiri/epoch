@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import random
 import secrets
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 import asyncpg
@@ -52,6 +53,10 @@ _OPERATORS = {"eq": "=", "ne": "<>", "gte": ">=", "lte": "<="}
 _log = logging.getLogger("epoch_gate")
 
 
+class _NoConnection(Exception):
+    """No connection within the deadline, so nothing was sent."""
+
+
 def operation_id(
     principal: str,
     contract: str,
@@ -88,12 +93,14 @@ class Gate:
         principal: str,
         *,
         lock_timeout_ms: int = 2000,
+        deadline_s: float = 10.0,
         fault: Fault | None = None,
     ) -> None:
         self._pool = pool
         self._contracts = dict(contracts)
         self._principal = principal
         self._lock_timeout_ms = lock_timeout_ms
+        self._deadline_s = deadline_s
         self._fault = fault
         self._key_types: dict[str, str] = {}
 
@@ -103,10 +110,11 @@ class Gate:
 
     async def read(self, contract: str, key: str | int) -> ReadResult:
         found = self._contracts[contract]
-        async with self._pool.acquire() as conn:
+        async with self._connection() as conn:
             if not await self._key_fits(conn, found, key):
                 return _NOT_FOUND
-            issued = await self._issue_receipt(conn, found, key)
+            # A limit short of the deadline, so that the database stops waiting too.
+            issued = await self._issue_receipt(conn, found, key, limit_s=self._deadline_s / 2)
         if issued is None:
             return _NOT_FOUND
         receipt_id, seen = issued
@@ -135,6 +143,8 @@ class Gate:
                 result = await self._attempt(found, receipt_id, checked, distinct_from)
                 await self._at("after_commit")
                 return result
+            except _NoConnection:
+                return error("BUSY")
             except _COLLISIONS:
                 if attempt < _ATTEMPTS:
                     await asyncio.sleep(random.uniform(0.01, 0.05))
@@ -150,6 +160,24 @@ class Gate:
                 return error("DB_REFUSED")
         return error("BUSY")
 
+    @contextlib.asynccontextmanager
+    async def _connection(self) -> AsyncIterator[Conn]:
+        """A pooled connection that is dropped at the deadline. The database's own timeouts
+        cannot end a call when the network goes silent, and cancelling would wait as well."""
+        try:
+            conn = await self._pool.acquire(timeout=self._deadline_s)
+        except TimeoutError as failure:
+            raise _NoConnection from failure
+        watchdog = asyncio.get_running_loop().call_later(self._deadline_s, conn.terminate)
+        try:
+            yield conn
+        finally:
+            try:
+                with contextlib.suppress(Exception):  # the outcome is settled by now
+                    await self._pool.release(conn)
+            finally:
+                watchdog.cancel()
+
     async def _at(self, point: str) -> None:
         """Where tests make things go wrong."""
         if self._fault is not None:
@@ -164,7 +192,7 @@ class Gate:
     ) -> Outcome:
         """One transaction: check, write and record the outcome, or none of them."""
         operation = operation_id(self._principal, contract.name, receipt_id, args, distinct_from)
-        async with self._pool.acquire() as conn, conn.transaction(isolation="read_committed"):
+        async with self._connection() as conn, conn.transaction(isolation="read_committed"):
             await conn.execute(
                 f"set local lock_timeout = {int(self._lock_timeout_ms)}; "
                 "set local statement_timeout = 5000"
@@ -402,10 +430,12 @@ class Gate:
             sources: dict[str, object] = {"$key": key, "$operation_id": operation, **args}
             columns = ", ".join(map(quote_name, contract.record.values))
             slots = ", ".join(f"${i + 1}" for i in range(len(contract.record.values)))
-            await conn.execute(
+            inserted = await conn.execute(
                 f"insert into {quote_table(contract.record.table)} ({columns}) values ({slots})",
                 *[sources[source] for source in contract.record.values.values()],
             )
+            if inserted != "INSERT 0 1":  # a trigger or rule kept the record out
+                raise asyncpg.RaiseError(f"{contract.record.table}: {inserted}")
 
     async def _key_kind(self, conn: Conn, contract: Contract) -> str:
         kind = self._key_types.get(contract.name)
@@ -420,7 +450,7 @@ class Gate:
         return type(key) is str and is_storable_text(key)
 
     async def _issue_receipt(
-        self, conn: Conn, contract: Contract, key: str | int
+        self, conn: Conn, contract: Contract, key: str | int, *, limit_s: float | None = None
     ) -> tuple[str, dict[str, Any]] | None:
         """Store what the agent is about to be shown, in one statement with reading it."""
         receipt_id = "rcpt_" + secrets.token_urlsafe(16)
@@ -441,6 +471,7 @@ class Gate:
                 self._principal,
                 contract.name,
                 contract.digest(),
+                timeout=limit_s,
             )
         except (ArgumentEncodingError, asyncpg.DataError):
             return None  # not a UUID, or a number too large for the column: no such record

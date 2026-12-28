@@ -1,9 +1,11 @@
 import asyncio
 
 import pytest
+from conftest import SHOP
 from helpers import race, refund, refunds, sql, uncommitted
 
 from epoch_gate.catalog import check_contract
+from epoch_gate.contract import load_contracts
 from epoch_gate.gate import Gate
 
 OUTSIDE_REFUND = "insert into shop.refunds (order_id, amount_minor) values ('ord-7', 8000)"
@@ -42,6 +44,55 @@ async def test_example_cap_matches_the_database(pool, contracts):
 )
 async def test_cap_without_a_locking_foreign_key_is_refused(pool, contracts, change):
     await sql(change)
+    async with pool.acquire() as c:
+        assert (
+            "cap CAP needs a foreign key, not deferrable, from shop.refunds.order_id "
+            "to shop.orders.order_id"
+        ) in await check_contract(c, contracts["refund_capped"])
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+async def test_the_quickstart_contracts_never_refund_more_than_the_order(pool, backwards):
+    served = load_contracts(SHOP / "contracts")  # what the README tells a new user to serve
+    gate = Gate(pool, served, "a")
+    for name in sorted(served, reverse=backwards):
+        await refund(gate, 10000, contract=name)
+    assert sum(await refunds(pool)) <= 10000
+
+
+async def test_a_cap_on_rows_the_role_cannot_all_see_is_refused(pool, contracts):
+    role = "epoch_test_partial"
+    await sql(f"drop role if exists {role}")
+    await sql(f"create role {role}")
+    try:
+        await sql(
+            f"grant usage on schema shop, epoch to {role};"
+            f"grant select, update on shop.orders to {role};"
+            f"grant select, insert on shop.refunds, epoch.receipts to {role};"
+            f"grant select, insert, update on epoch.operations to {role};"
+            "alter table shop.refunds enable row level security;"
+            f"create policy own on shop.refunds to {role} "
+            "using (operation_id is not null) with check (true)"
+        )
+        async with pool.acquire() as c, c.transaction():
+            await c.execute(f"set local role {role}")
+            problems = await check_contract(c, contracts["refund_capped"])
+        assert problems == [
+            "cap CAP cannot be trusted: row-level security on shop.refunds "
+            "can hide rows from this role"
+        ]
+    finally:
+        await sql(f"drop owned by {role}")
+        await sql(f"drop role {role}")
+
+
+async def test_cap_with_a_foreign_key_that_is_not_enforced_is_refused(pool, contracts):
+    if int(await pool.fetchval("show server_version_num")) < 180000:
+        pytest.skip("NOT ENFORCED foreign keys exist from PostgreSQL 18")
+    await sql(
+        "alter table shop.refunds drop constraint refunds_order_id_fkey;"
+        "alter table shop.refunds add foreign key (order_id) references shop.orders not enforced"
+    )
     async with pool.acquire() as c:
         assert (
             "cap CAP needs a foreign key, not deferrable, from shop.refunds.order_id "
