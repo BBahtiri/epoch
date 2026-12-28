@@ -36,6 +36,7 @@ class Outcome:
     replayed: bool = False
     current: dict[str, JsonValue] = field(default_factory=dict)
     changed: dict[str, JsonValue] = field(default_factory=dict)
+    failing: list[str] = field(default_factory=list)
     receipt_id: str | None = None
     duplicate_of: str | None = None
     message: str = ""
@@ -54,6 +55,7 @@ def outcome(
     operation_id: str | None = None,
     current: dict[str, JsonValue] | None = None,
     changed: dict[str, JsonValue] | None = None,
+    failing: list[str] | None = None,
     receipt_id: str | None = None,
     duplicate_of: str | None = None,
 ) -> Outcome:
@@ -65,6 +67,7 @@ def outcome(
         operation_id=operation_id,
         current=current or {},
         changed=changed or {},
+        failing=failing or [],
         receipt_id=receipt_id,
         duplicate_of=duplicate_of,
         message=message,

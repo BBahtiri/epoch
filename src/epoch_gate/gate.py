@@ -16,10 +16,11 @@ import asyncpg
 from asyncpg.exceptions._base import DataError as ArgumentEncodingError
 from asyncpg.exceptions._base import InternalClientError
 
-from .catalog import key_type
+from .catalog import column_types, key_type
 from .contract import Contract, InvalidArgs, is_storable_text
 from .db import Conn, quote_name, quote_table
 from .outcome import Outcome, ReadResult, agent_facts, agent_value, error, outcome
+from .rules import failing_sql, fixed_values
 
 Fault = Callable[[str], Awaitable[None]]
 
@@ -48,7 +49,6 @@ _LOST = (
     InternalClientError,  # what asyncpg raises when the server drops the session mid-transaction
 )
 _ATTEMPTS = 3
-_OPERATORS = {"eq": "=", "ne": "<>", "gte": ">=", "lte": "<="}
 
 _log = logging.getLogger("epoch_gate")
 
@@ -103,6 +103,7 @@ class Gate:
         self._deadline_s = deadline_s
         self._fault = fault
         self._key_types: dict[str, str] = {}
+        self._column_types: dict[str, dict[str, str]] = {}
 
     @property
     def contracts(self) -> Mapping[str, Contract]:
@@ -281,11 +282,11 @@ class Gate:
             return await self._conflict(
                 conn, contract, key, "POSSIBLE_DUPLICATE", operation, current, duplicate_of=earlier
             )
-        broken = await self._broken_rule(conn, contract, key, args) or await self._broken_cap(
-            conn, contract, key, args
-        )
-        if broken is not None:
-            return outcome("REJECTED", broken, operation_id=operation, current=current)
+        failing = await self._failing(conn, contract, key, args)
+        if failing:
+            return outcome(
+                "REJECTED", failing[0], operation_id=operation, current=current, failing=failing
+            )
         await self._write(conn, contract, key, operation, args)
         after = await self._row(conn, contract, key, contract.show)
         return outcome("COMMITTED", "OK", operation_id=operation, current=agent_facts(after or {}))
@@ -354,51 +355,28 @@ class Gate:
         row: dict[str, Any] | None = await conn.fetchval(statement, key)
         return row
 
-    async def _broken_rule(
+    async def _failing(
         self,
         conn: Conn,
         contract: Contract,
         key: str | int,
         args: dict[str, int | str | bool],
-    ) -> str | None:
-        """The code of the first rule the locked row breaks. NULL breaks every rule."""
+    ) -> list[str]:
+        """The code of every rule and cap this write would break."""
+        # A new statement, so under READ COMMITTED it sees everything committed
+        # before the row lock was granted.
+        types = await self._types(conn, contract)
         target = contract.target
-        for rule in contract.require:
-            operand = rule.value if rule.arg is None else args[rule.arg]
-            holds = await conn.fetchval(
-                f"select (t.{quote_name(rule.column)} {_OPERATORS[rule.op]} $2) is true "
-                f"from {quote_table(target.table)} as t where t.{quote_name(target.key)} = $1",
-                key,
-                operand,
-            )
-            if not holds:
-                return rule.code
-        return None
-
-    async def _broken_cap(
-        self,
-        conn: Conn,
-        contract: Contract,
-        key: str | int,
-        args: dict[str, int | str | bool],
-    ) -> str | None:
-        """The code of the first cap this write would exceed."""
-        target = contract.target
-        for cap in contract.caps:
-            # A new statement, so under READ COMMITTED it sees everything committed
-            # before the row lock was granted.
-            holds = await conn.fetchval(
-                f"select (coalesce((select sum(c.{quote_name(cap.sum)}) "
-                f"from {quote_table(cap.table)} as c where c.{quote_name(cap.match)} = $2), 0) "
-                f"+ $3::numeric <= t.{quote_name(cap.max_column)}) is true "
-                f"from {quote_table(target.table)} as t where t.{quote_name(target.key)} = $1",
-                key,
-                key,
-                args[cap.arg],
-            )
-            if not holds:
-                return cap.code
-        return None
+        failing: list[str] = await conn.fetchval(
+            f"select {failing_sql(contract, types, 'v.args', 'v.fixed')} "
+            f"from {quote_table(target.table)} as t "
+            "cross join (select $2::jsonb as args, $3::jsonb as fixed) as v "
+            f"where t.{quote_name(target.key)} = $1",
+            key,
+            args,
+            fixed_values(contract),
+        )
+        return failing
 
     async def _write(
         self,
@@ -442,6 +420,12 @@ class Gate:
         if kind is None:
             kind = self._key_types[contract.name] = await key_type(conn, contract)
         return kind
+
+    async def _types(self, conn: Conn, contract: Contract) -> dict[str, str]:
+        types = self._column_types.get(contract.name)
+        if types is None:
+            types = self._column_types[contract.name] = await column_types(conn, contract)
+        return types
 
     async def _key_fits(self, conn: Conn, contract: Contract, key: object) -> bool:
         kind = await self._key_kind(conn, contract)
