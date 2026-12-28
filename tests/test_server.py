@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ from epoch_gate.server import build_server
 
 CONTRACTS = SHOP / "contracts"
 KEY_TYPES = {"refund_reserve": "string", "refund_capped": "string"}
+ACTIONS = ("ask", "commit")
 
 
 @pytest.fixture
@@ -34,74 +36,80 @@ async def test_tools_and_schemas(server):
     async with Client(server) as c:
         listed = (await c.list_tools()).tools
     tools = {t.name: t for t in listed}
-    assert [t.name for t in listed] == sorted(tools)
-    assert set(tools) == {
-        "refund_reserve_read",
-        "refund_reserve_commit",
-        "refund_capped_read",
-        "refund_capped_commit",
+    assert [t.name for t in listed] == sorted(
+        f"{contract}_{action}"
+        for contract in ("refund_reserve", "refund_capped")
+        for action in ACTIONS
+    )
+    ask = tools["refund_reserve_ask"].input_schema
+    assert ask["properties"] == {
+        "order_id": {"type": "string"},
+        "amount_minor": {"type": "integer", "minimum": 1},
     }
+    assert ask["required"] == ["order_id", "amount_minor"]
+    assert ask["additionalProperties"] is False
     commit = tools["refund_reserve_commit"].input_schema
-    assert commit["required"] == ["receipt_id", "amount_minor"]
-    assert commit["additionalProperties"] is False
-    assert commit["properties"]["amount_minor"] == {"type": "integer", "minimum": 1}
-    read = tools["refund_reserve_read"].input_schema
-    assert read["properties"] == {"order_id": {"type": "string"}}
-    assert read["required"] == ["order_id"]
-    assert tools["refund_reserve_read"].annotations.read_only_hint is True
+    assert commit["required"] == ["question_id"]
+    assert set(commit["properties"]) == {"question_id", "distinct_from"}
+    assert tools["refund_reserve_ask"].annotations.read_only_hint is True
     assert tools["refund_reserve_commit"].annotations.idempotent_hint is True
 
 
 async def test_full_cycle_over_stdio(stdio_params, pool):
     async with Client(stdio_params) as c:
-        r = await c.call_tool("refund_reserve_read", {"order_id": "ord-7"})
-        args = {"receipt_id": r.structured_content["receipt_id"], "amount_minor": 7000}
+        q = await c.call_tool("refund_reserve_ask", {"order_id": "ord-7", "amount_minor": 7000})
+        args = {"question_id": q.structured_content["question_id"]}
         first = await c.call_tool("refund_reserve_commit", args)
         again = await c.call_tool("refund_reserve_commit", args)
     assert first.is_error is False and first.structured_content["status"] == "COMMITTED"
     assert again.structured_content["replayed"] is True and await refunds(pool) == [7000]
 
 
+async def test_a_no_is_an_answer_not_an_error(server):
+    await sql("update shop.orders set hold = true")
+    async with Client(server) as c:
+        q = await c.call_tool("refund_reserve_ask", {"order_id": "ord-7", "amount_minor": 7000})
+    assert q.is_error is False and q.structured_content["failing"] == ["HOLD"]
+
+
 async def test_text_alone_carries_everything(server):
     # Not every client shows structured content to the model.
     async with Client(server) as c:
-        read = await c.call_tool("refund_reserve_read", {"order_id": "ord-7"})
-        assert json.loads(read.content[0].text) == read.structured_content
+        q = await c.call_tool("refund_reserve_ask", {"order_id": "ord-7", "amount_minor": 1})
         await sql("update shop.orders set status = 'returned'")
-        args = {"receipt_id": read.structured_content["receipt_id"], "amount_minor": 1}
+        args = {"question_id": q.structured_content["question_id"]}
         o = await c.call_tool("refund_reserve_commit", args)
     assert o.is_error is True
-    assert o.content[0].text == o.structured_content["message"]
-    assert json.loads(o.content[1].text) == o.structured_content
+    for reply in (q, o):
+        assert reply.content[0].text == reply.structured_content["message"] != ""
+        assert json.loads(reply.content[1].text) == reply.structured_content
 
 
 @pytest.mark.parametrize(
-    "args",
+    "tool, args",
     [
-        {},
-        {"receipt_id": 5, "amount_minor": 1},
-        {"receipt_id": "x", "amount_minor": 1, "extra": 1},
-        {"receipt_id": "x", "amount_minor": 1, "distinct_from": 7},
+        ("ask", {}),
+        ("ask", {"order_id": 5, "amount_minor": 1}),
+        ("ask", {"order_id": "ord-7"}),
+        ("ask", {"order_id": "ord-7", "amount_minor": 0}),
+        ("ask", {"order_id": "ord-7", "amount_minor": 1, "extra": 1}),
+        ("commit", {}),
+        ("commit", {"question_id": 5}),
+        ("commit", {"question_id": "x", "amount_minor": 1}),
+        ("commit", {"question_id": "x", "distinct_from": 7}),
     ],
 )
-async def test_bad_calls_are_errors_not_crashes(server, args):
+async def test_bad_calls_are_errors_not_crashes(server, tool, args):
     async with Client(server) as c:
-        r = await c.call_tool("refund_reserve_commit", args)
+        r = await c.call_tool(f"refund_reserve_{tool}", args)
     assert r.is_error is True and r.structured_content["code"] == "INVALID_ARGS"
 
 
-@pytest.mark.parametrize("args", [{}, {"order_id": 5}, {"order_id": "ord-7", "extra": 1}])
-async def test_bad_reads_are_errors(server, args):
-    async with Client(server) as c:
-        r = await c.call_tool("refund_reserve_read", args)
-    assert r.is_error is True and r.structured_content["code"] == "INVALID_ARGS"
-
-
-async def test_a_failed_read_says_so_without_details(server):
+async def test_a_failed_ask_says_so_without_details(server):
     await sql("alter table shop.orders drop column hold")
     async with Client(server) as c:
-        r = await c.call_tool("refund_reserve_read", {"order_id": "ord-7"})
-    assert r.is_error is True and r.structured_content["code"] == "READ_FAILED"
+        r = await c.call_tool("refund_reserve_ask", {"order_id": "ord-7", "amount_minor": 1})
+    assert r.is_error is True and r.structured_content["code"] == "ASK_FAILED"
     assert "hold" not in r.content[0].text + r.content[1].text
 
 
@@ -149,3 +157,9 @@ def test_check_warns_about_a_fact_that_nothing_checks(shop_only_database, tmp_pa
     (tmp_path / "c.yaml").write_text(loose, encoding="utf-8")
     assert main(["init"]) == 0 and main(["check", "--contracts", str(tmp_path)]) == 0
     assert "warning: refund_reserve: nothing checks status" in capsys.readouterr().err
+
+
+def test_init_refuses_the_older_schema(shop_only_database, capsys):
+    asyncio.run(sql("create schema epoch; create table epoch.receipts (receipt_id text)"))
+    assert main(["init"]) == 1
+    assert "drop schema epoch cascade" in capsys.readouterr().err

@@ -15,7 +15,7 @@ from mcp.server.stdio import stdio_server
 
 from .catalog import check_contract, key_type
 from .contract import Contract, ContractError, is_storable_text, load_contracts
-from .db import create_pool, install
+from .db import OldLedger, create_pool, install
 from .gate import Gate
 from .server import build_server
 
@@ -86,7 +86,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         return asyncio.run(_run(args, dsn))
-    except ContractError as error:
+    except (ContractError, OldLedger) as error:
         print(error, file=sys.stderr)
         return 1
     except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as error:

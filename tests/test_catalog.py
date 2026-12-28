@@ -120,7 +120,7 @@ async def test_missing_privileges_are_reported(pool, contracts):
         assert "no UPDATE privilege on shop.orders.remaining_minor" in problems
         assert "no INSERT privilege on shop.refunds.order_id" in problems
         assert not any("SELECT privilege on shop.orders" in p for p in problems)
-        assert "no INSERT privilege on epoch.receipts" in problems
+        assert "no INSERT privilege on epoch.questions" in problems
     finally:
         await sql(f"drop owned by {role}")
         await sql(f"drop role {role}")

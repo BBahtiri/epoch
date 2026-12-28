@@ -29,11 +29,21 @@ async def create_pool(dsn: str, *, max_size: int = 10) -> asyncpg.Pool:
     )
 
 
+class OldLedger(Exception):
+    """The epoch schema belongs to an older version, and this one cannot use it."""
+
+
 async def install(conn: Conn) -> None:
     ledger = resources.files("epoch_gate").joinpath("ledger.sql").read_text(encoding="utf-8")
     async with conn.transaction():
         # `if not exists` still collides when two servers install at the same moment.
         await conn.execute("select pg_advisory_xact_lock(hashtext('epoch_gate.install'))")
+        # `create table if not exists` would keep the old operations table, and fail later.
+        if await conn.fetchval("select to_regclass('epoch.receipts') is not null"):
+            raise OldLedger(
+                "This database holds the tables of an older Epoch version. Save what you need, "
+                'run "drop schema epoch cascade", then run init again.'
+            )
         await conn.execute(ledger)
 
 

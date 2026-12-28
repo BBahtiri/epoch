@@ -13,7 +13,7 @@ _TEXT_TYPES = {"text", "varchar", "bpchar", "uuid"}
 _KEY_TYPES = {"text": "string", "varchar": "string", "uuid": "string",
               "int2": "integer", "int4": "integer", "int8": "integer"}  # fmt: skip
 _LEDGER_PRIVILEGES = {
-    "epoch.receipts": ("SELECT", "INSERT"),
+    "epoch.questions": ("SELECT", "INSERT", "UPDATE"),
     "epoch.operations": ("SELECT", "INSERT", "UPDATE"),
 }
 

@@ -68,8 +68,8 @@ async def test_a_cap_on_rows_the_role_cannot_all_see_is_refused(pool, contracts)
         await sql(
             f"grant usage on schema shop, epoch to {role};"
             f"grant select, update on shop.orders to {role};"
-            f"grant select, insert on shop.refunds, epoch.receipts to {role};"
-            f"grant select, insert, update on epoch.operations to {role};"
+            f"grant select, insert on shop.refunds to {role};"
+            f"grant select, insert, update on epoch.questions, epoch.operations to {role};"
             "alter table shop.refunds enable row level security;"
             f"create policy own on shop.refunds to {role} "
             "using (operation_id is not null) with check (true)"

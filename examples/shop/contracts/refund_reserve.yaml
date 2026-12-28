@@ -1,8 +1,8 @@
 name: refund_reserve
 description: Reserve refund credit on an order. amount_minor is in cents, so $70 is 7000.
 target: {table: shop.orders, key: order_id}
-show: [remaining_minor, currency, status, hold]   # returned by the read tool
-guard: [currency, status, hold]                   # must be unchanged since the read
+show: [remaining_minor, currency, status, hold]   # returned with every answer
+guard: [currency, status, hold]                   # must be unchanged since the question
 args:
   amount_minor: {type: integer, minimum: 1}
 require:                                          # checked on the locked row

@@ -1,6 +1,6 @@
 import pytest
 from conftest import RAW
-from helpers import balance, race, refund, refunds, sql
+from helpers import ask, balance, race, refund, refunds, sql
 
 from epoch_gate.contract import parse_contract
 from epoch_gate.gate import Gate
@@ -35,49 +35,43 @@ async def test_valid_parallel_writes_do_not_block_each_other(pool, contracts):
 
 
 @pytest.mark.parametrize("new", ["'returned'", "null"])
-async def test_changed_fact_is_stale_and_carries_a_new_receipt(pool, contracts, new):
+async def test_changed_fact_is_stale_and_carries_a_new_question(pool, contracts, new):
     g = Gate(pool, contracts, "a")
-    r = await g.read("refund_reserve", "ord-7")
+    q = await ask(g, 100)
     await sql(f"update shop.orders set status = {new}")
-    o = await refund(g, 100, r.receipt_id)
+    o = await refund(g, 100, q.question_id)
     assert (o.status, o.code) == ("CONFLICT", "STALE")
     assert o.changed["status"]["seen"] == "delivered" and set(o.changed) == {"status"}
     assert await refunds(pool) == []
     assert await _operations(pool) == [("CONFLICT", "STALE")]
-    assert (await refund(g, 100, o.receipt_id)).status == "COMMITTED"
+    assert (await refund(g, 100, o.question_id)).status == "COMMITTED"
 
 
-async def test_foreign_receipts_are_unknown(pool, contracts):
-    r = await Gate(pool, contracts, "a").read("refund_reserve", "ord-7")
-    o = await refund(Gate(pool, contracts, "b"), 100, r.receipt_id)
-    assert (o.status, o.code) == ("ERROR", "UNKNOWN_RECEIPT")
-    assert o == await refund(Gate(pool, contracts, "b"), 100, "rcpt_made_up")
-    assert o == await refund(Gate(pool, contracts, "b"), 100, "rcpt_\x00")
+async def test_foreign_questions_are_unknown(pool, contracts):
+    q = await ask(Gate(pool, contracts, "a"), 100)
+    o = await refund(Gate(pool, contracts, "b"), 100, q.question_id)
+    assert (o.status, o.code) == ("ERROR", "UNKNOWN_QUESTION")
+    assert o == await refund(Gate(pool, contracts, "b"), 100, "q_made_up")
+    assert o == await refund(Gate(pool, contracts, "b"), 100, "q_\x00")
     assert await refunds(pool) == []
 
 
-@pytest.mark.parametrize("amount", [True, 0, "100"])
-async def test_invalid_args_write_nothing(pool, contracts, amount):
-    o = await refund(Gate(pool, contracts, "a"), amount)
-    assert (o.status, o.code) == ("ERROR", "INVALID_ARGS")
-    assert await refunds(pool) == [] and await _operations(pool) == []
-
-
-async def test_receipt_from_another_contract_is_unknown(pool, contracts):
+async def test_a_question_for_another_contract_is_unknown(pool, contracts):
     other = parse_contract({**RAW, "name": "other"})
     g = Gate(pool, {**contracts, "other": other}, "a")
-    r = await g.read("other", "ord-7")
-    o = await refund(g, 100, r.receipt_id)
-    assert (o.status, o.code) == ("ERROR", "UNKNOWN_RECEIPT")
+    q = await ask(g, 100, "other")
+    o = await refund(g, 100, q.question_id)
+    assert (o.status, o.code) == ("ERROR", "UNKNOWN_QUESTION")
     assert await refunds(pool) == []
 
 
 async def test_deleted_order(pool, contracts):
     g = Gate(pool, contracts, "a")
-    r = await g.read("refund_reserve", "ord-7")
+    q = await ask(g, 100)
     await sql("delete from shop.orders")
-    o = await refund(g, 100, r.receipt_id)
-    assert (o.status, o.code, o.receipt_id) == ("REJECTED", "NOT_FOUND", None)
+    o = await refund(g, 100, q.question_id)
+    assert (o.status, o.code, o.question_id) == ("REJECTED", "NOT_FOUND", None)
+    assert await pool.fetchval("select failing from epoch.questions") == ["NOT_FOUND"]
     assert await refunds(pool) == []
 
 
@@ -93,12 +87,18 @@ async def test_rules_are_checked_on_the_current_row(pool, contracts, change, cod
     assert await refunds(pool) == [] and await _operations(pool) == [("REJECTED", code)]
 
 
+async def test_a_refusal_names_every_failing_rule(pool, contracts):
+    await sql("update shop.orders set hold = true, remaining_minor = 50")
+    o = await refund(Gate(pool, contracts, "a"), 100)
+    assert (o.status, o.code, o.failing) == ("REJECTED", "HOLD", ["HOLD", "LIMIT"])
+
+
 async def test_new_rules_need_a_new_look(pool, contracts):
-    r = await Gate(pool, contracts, "a").read("refund_reserve", "ord-7")
+    q = await ask(Gate(pool, contracts, "a"), 100)
     stricter = parse_contract({**RAW, "args": {"amount_minor": {"type": "integer", "minimum": 2}}})
-    o = await refund(Gate(pool, {stricter.name: stricter}, "a"), 100, r.receipt_id)
+    o = await refund(Gate(pool, {stricter.name: stricter}, "a"), 100, q.question_id)
     assert (o.status, o.code) == ("CONFLICT", "CONTRACT_CHANGED")
-    assert o.receipt_id and await refunds(pool) == []
+    assert o.question_id and await refunds(pool) == []
 
 
 @pytest.mark.parametrize(
@@ -106,9 +106,9 @@ async def test_new_rules_need_a_new_look(pool, contracts):
 )
 async def test_decimal_and_time_facts_are_guarded(pool, typed, change):
     g = Gate(pool, typed, "a")
-    r = await g.read("refund_reserve", "ord-7")
+    q = await ask(g, 100)
     await sql(f"update shop.orders set {change}")
-    o = await refund(g, 100, r.receipt_id)
+    o = await refund(g, 100, q.question_id)
     assert (o.status, o.code) == ("CONFLICT", "STALE")
     assert await refunds(pool) == []
 
@@ -133,9 +133,3 @@ async def test_database_refusal(pool, contracts, refusal):
     assert (o.status, o.code) == ("ERROR", "DB_REFUSED")
     assert await balance(pool) == 10000 and await refunds(pool) == []
     assert await _operations(pool) == []
-
-
-async def test_a_refusal_names_every_failing_rule(pool, contracts):
-    await sql("update shop.orders set hold = true, remaining_minor = 50")
-    o = await refund(Gate(pool, contracts, "a"), 100)
-    assert (o.status, o.code, o.failing) == ("REJECTED", "HOLD", ["HOLD", "LIMIT"])

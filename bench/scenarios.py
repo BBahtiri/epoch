@@ -29,8 +29,8 @@ class _Run:
         self.attempts = 0
         self.accepted = 0
 
-    async def read(self, agent: str) -> View:
-        return await self.arm.read(self.pool, agent, ORDER)
+    async def read(self, agent: str, amount: int) -> View:
+        return await self.arm.read(self.pool, agent, ORDER, amount)
 
     async def write(self, agent: str, view: View, amount: int, confirm: str | None = None) -> Reply:
         self.attempts += 1
@@ -49,7 +49,7 @@ async def _crowd(run: _Run, amount: int, *, after_first_read: str | None = None)
     """Rounds: every unfinished agent reads, then all of them write at once."""
     waiting = [f"agent-{i}" for i in range(AGENTS)]
     for round_number in range(AGENTS + 1):
-        views = await asyncio.gather(*[run.read(agent) for agent in waiting])
+        views = await asyncio.gather(*[run.read(agent, amount) for agent in waiting])
         willing = [(a, v) for a, v in zip(waiting, views, strict=True) if _wants(v, amount)]
         if round_number == 0 and after_first_read:
             await run.pool.execute(after_first_read)
@@ -69,7 +69,7 @@ async def _finish(
     reply = await run.write(agent, view, amount)
     for _ in range(3):
         if reply.status == "stale":
-            view = await run.read(agent)
+            view = await run.read(agent, amount)
             if not _wants(view, amount):
                 return
             reply = await run.write(agent, view, amount)
@@ -96,19 +96,19 @@ async def _outdated(run: _Run) -> None:
 
 
 async def _lost_reply_same_call(run: _Run) -> None:
-    view = await run.read("agent-0")
+    view = await run.read("agent-0", 100)
     await run.write("agent-0", view, 100)  # the reply never arrives
     await _finish(run, "agent-0", view, 100)
 
 
 async def _lost_reply_new_read(run: _Run) -> None:
-    await run.write("agent-0", await run.read("agent-0"), 100)  # the reply never arrives
-    await _finish(run, "agent-0", await run.read("agent-0"), 100)
+    await run.write("agent-0", await run.read("agent-0", 100), 100)  # the reply never arrives
+    await _finish(run, "agent-0", await run.read("agent-0", 100), 100)
 
 
 async def _genuine_repeat(run: _Run) -> None:
     for _ in range(2):
-        await _finish(run, "agent-0", await run.read("agent-0"), 100, confirm_duplicate=True)
+        await _finish(run, "agent-0", await run.read("agent-0", 100), 100, confirm_duplicate=True)
 
 
 SCENARIOS = {
