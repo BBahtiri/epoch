@@ -109,6 +109,14 @@ async def test_closing_during_the_write_does_not_deny_it(pool, contracts):
     assert (await close).code == "QUESTION_USED"
 
 
+async def test_closing_a_question_in_use_can_be_retried(pool, contracts):
+    g = Gate(pool, contracts, "a", lock_timeout_ms=200)
+    q = (await ask(g)).question_id
+    async with locked_by_another_system("select * from epoch.questions for update"):
+        assert (await g.close(C, q, "other")).code == "BUSY"
+    assert (await g.close(C, q, "other")).code == "NOTED"
+
+
 async def test_closing_an_older_question_closes_the_newest(pool, contracts):
     g = Gate(pool, contracts, "a")
     old = (await ask(g, 100)).question_id

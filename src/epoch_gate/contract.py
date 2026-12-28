@@ -204,6 +204,14 @@ class Contract(_Frozen):
         canonical = json.dumps(rules, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
+    def accepts(self, args: Mapping[str, object]) -> bool:
+        """Whether a question asked under an earlier contract could still be written."""
+        try:
+            self.validate_args(args)
+        except InvalidArgs:
+            return False
+        return True
+
     def validate_args(self, raw: Mapping[str, object]) -> dict[str, int | str | bool]:
         unknown = sorted(set(raw) - set(self.args))
         if unknown:
