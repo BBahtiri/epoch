@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
+from collections.abc import AsyncIterator
 from decimal import Decimal
 from functools import partial
 from importlib import resources
@@ -27,6 +30,29 @@ async def create_pool(dsn: str, *, max_size: int = 10) -> asyncpg.Pool:
     return await asyncpg.create_pool(
         dsn, min_size=1, max_size=max_size, init=_init, server_settings={"timezone": "UTC"}
     )
+
+
+class NoConnection(Exception):
+    """No connection within the deadline, so nothing was sent."""
+
+
+@contextlib.asynccontextmanager
+async def connection(pool: asyncpg.Pool, deadline_s: float) -> AsyncIterator[Conn]:
+    """A pooled connection that is dropped at the deadline. The database's own timeouts
+    cannot end a call when the network goes silent, and cancelling would wait as well."""
+    try:
+        conn = await pool.acquire(timeout=deadline_s)
+    except TimeoutError as failure:
+        raise NoConnection from failure
+    watchdog = asyncio.get_running_loop().call_later(deadline_s, conn.terminate)
+    try:
+        yield conn
+    finally:
+        try:
+            with contextlib.suppress(Exception):  # the outcome is settled by now
+                await pool.release(conn)
+        finally:
+            watchdog.cancel()
 
 
 class OldLedger(Exception):

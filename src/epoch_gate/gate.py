@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
 import random
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -20,7 +19,7 @@ from pydantic import JsonValue
 
 from .catalog import column_types, key_type
 from .contract import Contract, InvalidArgs, is_storable_text
-from .db import Conn, quote_name, quote_table
+from .db import Conn, NoConnection, connection, quote_name, quote_table
 from .outcome import (
     CLOSE_REASONS,
     Outcome,
@@ -64,10 +63,6 @@ _LOST = (
 _ATTEMPTS = 3
 
 _log = logging.getLogger("epoch_gate")
-
-
-class _NoConnection(Exception):
-    """No connection within the deadline, so nothing was sent."""
 
 
 def operation_id(principal: str, contract: str, question_id: str, distinct_from: str | None) -> str:
@@ -124,7 +119,7 @@ class Gate:
         """Whether the rules allow this now. Raises InvalidArgs if the arguments do not fit."""
         found = self._contracts[contract]
         checked = found.validate_args(args)
-        async with self._connection() as conn:
+        async with connection(self._pool, self._deadline_s) as conn:
             if not await self._key_fits(conn, found, key):
                 return _NOT_FOUND
             try:
@@ -156,7 +151,7 @@ class Gate:
                 result = await self._attempt(found, question_id, distinct_from)
                 await self._at("after_commit")
                 return result
-            except _NoConnection:
+            except NoConnection:
                 return error("BUSY")
             except _COLLISIONS:
                 if attempt < _ATTEMPTS:
@@ -179,7 +174,10 @@ class Gate:
             return error("INVALID_ARGS")
         if not _is_text(question_id):
             return error("UNKNOWN_QUESTION")
-        async with self._connection() as conn, conn.transaction(isolation="read_committed"):
+        async with (
+            connection(self._pool, self._deadline_s) as conn,
+            conn.transaction(isolation="read_committed"),
+        ):
             case = await conn.fetchval(
                 "select case_id from epoch.questions "
                 "where question_id = $1 and principal = $2 and contract = $3",
@@ -210,24 +208,6 @@ class Gate:
             )
         return outcome("CLOSED", "NOTED")
 
-    @contextlib.asynccontextmanager
-    async def _connection(self) -> AsyncIterator[Conn]:
-        """A pooled connection that is dropped at the deadline. The database's own timeouts
-        cannot end a call when the network goes silent, and cancelling would wait as well."""
-        try:
-            conn = await self._pool.acquire(timeout=self._deadline_s)
-        except TimeoutError as failure:
-            raise _NoConnection from failure
-        watchdog = asyncio.get_running_loop().call_later(self._deadline_s, conn.terminate)
-        try:
-            yield conn
-        finally:
-            try:
-                with contextlib.suppress(Exception):  # the outcome is settled by now
-                    await self._pool.release(conn)
-            finally:
-                watchdog.cancel()
-
     async def _at(self, point: str) -> None:
         """Where tests make things go wrong."""
         if self._fault is not None:
@@ -238,7 +218,10 @@ class Gate:
     ) -> Outcome:
         """One transaction: check, write and record the outcome, or none of them."""
         operation = operation_id(self._principal, contract.name, question_id, distinct_from)
-        async with self._connection() as conn, conn.transaction(isolation="read_committed"):
+        async with (
+            connection(self._pool, self._deadline_s) as conn,
+            conn.transaction(isolation="read_committed"),
+        ):
             await conn.execute(
                 f"set local lock_timeout = {int(self._lock_timeout_ms)}; "
                 "set local statement_timeout = 5000"
