@@ -188,7 +188,7 @@ action needs a contract instead of new code. All numbers and their weak points a
 - **It never pays by itself.** A no that comes back goes to the agent, which is told to ask the
   customer first. Then everything is checked again.
 - **The agent must not have its own database access.** Otherwise it can write around Epoch.
-- **It is young.** This is version 0.2.0. Try it on a copy of your data before you rely on it.
+- **It is young.** This is version 0.3.0. Try it on a copy of your data before you rely on it.
 
 ## More detail
 
