@@ -21,8 +21,9 @@ _LEDGER_PRIVILEGES = {
 @dataclass(frozen=True)
 class _Column:
     number: int
-    type: str
+    type: str  # the name of its base type
     is_enum: bool
+    sql_type: str  # its own type, to cast to
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,9 @@ async def _find_table(conn: Conn, name: str) -> _Table | str:
         return f"{name} is not a table"
     columns = await conn.fetch(
         "select a.attname as name, a.attnum as number, b.typname as type, "
-        "b.typtype = 'e' as is_enum from pg_attribute a "
+        "b.typtype = 'e' as is_enum, "
+        # Without its length: casting to varchar(3) would cut a longer text and call it equal.
+        "format_type(a.atttypid, -1) as sql_type from pg_attribute a "
         "join pg_type t on t.oid = a.atttypid "
         "join pg_type b on b.oid = case when t.typbasetype = 0 then t.oid else t.typbasetype end "
         "where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped",
@@ -56,11 +59,13 @@ async def _find_table(conn: Conn, name: str) -> _Table | str:
     return _Table(
         oid=row["oid"],
         name=name,
-        columns={c["name"]: _Column(c["number"], c["type"], c["is_enum"]) for c in columns},
+        columns={
+            c["name"]: _Column(c["number"], c["type"], c["is_enum"], c["sql_type"]) for c in columns
+        },
     )
 
 
-def _kind_of(contract: Contract, value: object, arg: str | None) -> type:
+def kind_of(contract: Contract, value: object, arg: str | None) -> type:
     """Whether an operand is an integer, text or boolean."""
     if arg is None:
         return type(value)
@@ -129,14 +134,14 @@ class _Checker:
                 await self.privilege(table, column, "SELECT")
         for rule in contract.require:
             if rule.column in table.columns:
-                self.check_type(table, rule.column, _kind_of(contract, rule.value, rule.arg))
+                self.check_type(table, rule.column, kind_of(contract, rule.value, rule.arg))
         for cap in contract.caps:
             if cap.max_column in table.columns:
                 self.check_type(table, cap.max_column, int)
         for effect in contract.effect:
             if self.has_column(table, effect.column):
                 await self.privilege(table, effect.column, "UPDATE")
-                self.check_type(table, effect.column, _kind_of(contract, effect.value, effect.arg))
+                self.check_type(table, effect.column, kind_of(contract, effect.value, effect.arg))
         # Locking a row also needs UPDATE on at least one column.
         if not contract.effect and not await self.conn.fetchval(
             "select has_any_column_privilege($1::oid, 'UPDATE')", table.oid
@@ -169,7 +174,7 @@ class _Checker:
             if source == "$operation_id":
                 self.check_type(table, column, str)
             elif source != "$key":
-                self.check_type(table, column, _kind_of(contract, None, source))
+                self.check_type(table, column, kind_of(contract, None, source))
 
     async def caps(self, contract: Contract) -> None:
         target = await _find_table(self.conn, contract.target.table)
@@ -237,9 +242,20 @@ async def check_contract(conn: Conn, contract: Contract) -> list[str]:
     return list(dict.fromkeys(checker.problems))
 
 
-async def key_type(conn: Conn, contract: Contract) -> Literal["string", "integer"]:
+async def _target(conn: Conn, contract: Contract) -> _Table:
     table = await _find_table(conn, contract.target.table)
     if isinstance(table, str):
         raise LookupError(table)
+    return table
+
+
+async def key_type(conn: Conn, contract: Contract) -> Literal["string", "integer"]:
+    table = await _target(conn, contract)
     found = _KEY_TYPES[table.columns[contract.target.key].type]
     return "integer" if found == "integer" else "string"
+
+
+async def column_types(conn: Conn, contract: Contract) -> dict[str, str]:
+    """The SQL type of every column of the target table."""
+    table = await _target(conn, contract)
+    return {name: column.sql_type for name, column in table.columns.items()}

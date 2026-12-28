@@ -133,3 +133,9 @@ async def test_database_refusal(pool, contracts, refusal):
     assert (o.status, o.code) == ("ERROR", "DB_REFUSED")
     assert await balance(pool) == 10000 and await refunds(pool) == []
     assert await _operations(pool) == []
+
+
+async def test_a_refusal_names_every_failing_rule(pool, contracts):
+    await sql("update shop.orders set hold = true, remaining_minor = 50")
+    o = await refund(Gate(pool, contracts, "a"), 100)
+    assert (o.status, o.code, o.failing) == ("REJECTED", "HOLD", ["HOLD", "LIMIT"])
