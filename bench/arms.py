@@ -5,18 +5,24 @@ A read names the amount that the agent has in mind. Only Epoch uses it.
 
 from __future__ import annotations
 
+import os
+import secrets
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import asyncpg
 
 from epoch_gate.contract import load_contracts
+from epoch_gate.db import create_pool, install
 from epoch_gate.gate import Gate
 
 SHOP = Path(__file__).parent.parent / "examples" / "shop"
+_DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/postgres"
 
 # Added to every arm's database, so that all four work on the same tables. Only
 # `exact_version` maintains the version column, and only `locked_sql` uses bench.requests.
@@ -50,6 +56,32 @@ _TAKE_VERSIONED = (
     "update shop.orders set remaining_minor = remaining_minor - $2, version = version + 1 "
     "where order_id = $1"
 )
+
+
+@asynccontextmanager
+async def own_database(max_size: int) -> AsyncIterator[asyncpg.Pool]:
+    """A new shop database on the server in EPOCH_BENCH_DSN (by default the one from
+    compose.yaml), dropped afterwards."""
+    dsn = os.environ.get("EPOCH_BENCH_DSN", _DEFAULT_DSN)
+    name = f"epoch_bench_{secrets.token_hex(4)}"
+    server = await asyncpg.connect(dsn)
+    try:
+        await server.execute(f"create database {name}")
+        try:
+            pool = await create_pool(
+                urlsplit(dsn)._replace(path=f"/{name}").geturl(), max_size=max_size
+            )
+            try:
+                async with pool.acquire() as conn:
+                    await conn.execute((SHOP / "schema.sql").read_text(encoding="utf-8"))
+                    await install(conn)
+                yield pool
+            finally:
+                await pool.close()
+        finally:
+            await server.execute(f"drop database {name} with (force)")
+    finally:
+        await server.close()
 
 
 async def reset(pool: asyncpg.Pool) -> None:

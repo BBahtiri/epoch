@@ -10,22 +10,17 @@ import argparse
 import asyncio
 import os
 import platform
-import secrets
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import asyncpg
 
-from epoch_gate.db import create_pool, install
-
-from .arms import ARMS, SHOP
+from .arms import ARMS, own_database
 from .latency import Latency, measure
 from .scenarios import SCENARIOS, ScenarioResult, run_scenario
 from .verdict import LIMIT_MS, verdict
 
-_DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/postgres"
 _SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_connections")
 
 _LIMIT_HISTORY = (
@@ -150,29 +145,12 @@ def _added(run: dict[tuple[str, int], Latency], clients: int) -> float:
     return run["epoch", clients].p99_ms - run["locked_sql", clients].p99_ms
 
 
-async def _bench(args: argparse.Namespace, dsn: str) -> list[str]:
-    name = f"epoch_bench_{secrets.token_hex(4)}"
-    server = await asyncpg.connect(dsn)
-    try:
-        await server.execute(f"create database {name}")
-        try:
-            pool = await create_pool(
-                urlsplit(dsn)._replace(path=f"/{name}").geturl(), max_size=max(args.clients) + 5
-            )
-            try:
-                return await _measure_all(args, pool)
-            finally:
-                await pool.close()
-        finally:
-            await server.execute(f"drop database {name} with (force)")
-    finally:
-        await server.close()
+async def _bench(args: argparse.Namespace) -> list[str]:
+    async with own_database(max(args.clients) + 5) as pool:
+        return await _measure_all(args, pool)
 
 
 async def _measure_all(args: argparse.Namespace, pool: asyncpg.Pool) -> list[str]:
-    async with pool.acquire() as conn:
-        await conn.execute((SHOP / "schema.sql").read_text(encoding="utf-8"))
-        await install(conn)
     scenarios = {}
     for arm_name, arm in ARMS.items():
         for scenario in SCENARIOS:
@@ -208,7 +186,7 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "results.md")
     args = parser.parse_args()
-    reasons = asyncio.run(_bench(args, os.environ.get("EPOCH_BENCH_DSN", _DEFAULT_DSN)))
+    reasons = asyncio.run(_bench(args))
     print("\n".join(reasons) or "continue", file=sys.stderr)
     print(f"written: {args.out}", file=sys.stderr)
     return 0
