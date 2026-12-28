@@ -4,6 +4,7 @@ name: release
 on:
   release:
     types: [published]
+  workflow_dispatch: # to repeat an upload that failed
   pull_request:
 permissions:
   contents: read
@@ -18,6 +19,9 @@ jobs:
       - name: Check that the tag is the version
         if: github.event_name == 'release'
         run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - name: Check that this version was released
+        if: github.event_name == 'workflow_dispatch'
+        run: git ls-remote --exit-code origin "refs/tags/v$(uv version --short)"
       - run: uv build
       - name: Install each file and start the command
         run: |
@@ -30,7 +34,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'release'
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -43,4 +47,4 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b # v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
