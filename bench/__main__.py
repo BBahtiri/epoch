@@ -17,9 +17,10 @@ from pathlib import Path
 import asyncpg
 
 from .arms import ARMS, own_database
+from .followup import FOLLOW_UP_ARMS, FOLLOW_UPS, FollowUpResult, run_follow_up
 from .latency import Latency, measure
 from .scenarios import SCENARIOS, ScenarioResult, run_scenario
-from .verdict import LIMIT_MS, verdict
+from .verdict import LIMIT_MS, follow_up_verdict, verdict
 
 _SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_connections")
 
@@ -50,6 +51,15 @@ _SUMMARY = {
 }
 
 
+_FOLLOW_UP_SUMMARY = {
+    "cleared": lambda r: f"{r.offered} offered, {r.needless} needless, {r.missed} missed",
+    "flapping": lambda r: f"{r.offered} offered",
+    "paid_meanwhile": lambda r: f"{r.offered} offered, {_times(r.refunds, 'refund')}",
+    "crash": lambda r: f"offered again: {r.offered}, {_times(r.refunds, 'refund')}",
+    "silent": lambda r: f"{r.listed} listed",
+}
+
+
 def _table(header: list[str], rows: list[list[str]]) -> list[str]:
     lines = [header, ["---"] * len(header), *rows]
     return ["| " + " | ".join(line) + " |" for line in lines]
@@ -71,6 +81,7 @@ def _report(
     command: str,
     environment: list[str],
     scenarios: dict[tuple[str, str], ScenarioResult],
+    follow_ups: dict[tuple[str, str], FollowUpResult],
     runs: list[dict[tuple[str, int], Latency]],
     judged: dict[tuple[str, int], Latency],
     reasons: list[str],
@@ -89,7 +100,8 @@ def _report(
     else:
         lines += [
             "**Continue.** Epoch meets every row, beats locked SQL on `outdated` and "
-            f"`genuine_repeat`, and adds at most {LIMIT_MS} ms at p99.",
+            f"`genuine_repeat`, shows more than a nightly query, and adds at most {LIMIT_MS} ms at "
+            "p99.",
         ]
     lines += ["", _LIMIT_HISTORY]
     lines += ["", "## Where it ran", "", *environment, "", "## Scenarios", ""]
@@ -106,6 +118,22 @@ def _report(
             for name in SCENARIOS
             for arm in ARMS
             for r in [scenarios[arm, name]]
+        ],
+    )
+    lines += [
+        "",
+        "## Follow-up",
+        "",
+        "What happens after a refusal, compared with a refusal log and a careful query that looks "
+        "every night for refusals that would pass now. Every scenario has 200 orders.",
+        "",
+    ]
+    lines += _table(
+        ["Scenario", "What happens", *FOLLOW_UP_ARMS],
+        [
+            [name, " ".join((play.__doc__ or "").split())]
+            + [_FOLLOW_UP_SUMMARY[name](follow_ups[arm, name]) for arm in FOLLOW_UP_ARMS]
+            for name, play in FOLLOW_UPS.items()
         ],
     )
     lines += [
@@ -155,6 +183,10 @@ async def _measure_all(args: argparse.Namespace, pool: asyncpg.Pool) -> list[str
     for arm_name, arm in ARMS.items():
         for scenario in SCENARIOS:
             scenarios[arm_name, scenario] = await run_scenario(scenario, arm, pool)
+    follow_ups = {}
+    for arm_name, follow_up_arm in FOLLOW_UP_ARMS.items():
+        for scenario in FOLLOW_UPS:
+            follow_ups[arm_name, scenario] = await run_follow_up(scenario, follow_up_arm, pool)
     print("scenarios done", file=sys.stderr)
     runs: list[dict[tuple[str, int], Latency]] = []
     for number in range(1, args.repeat + 1):
@@ -169,12 +201,13 @@ async def _measure_all(args: argparse.Namespace, pool: asyncpg.Pool) -> list[str
         worst = max(runs, key=lambda run: _added(run, clients))
         for arm_name in ARMS:
             judged[arm_name, clients] = worst[arm_name, clients]
-    reasons = verdict(scenarios, judged)
+    reasons = verdict(scenarios, judged) + follow_up_verdict(follow_ups)
     command = (
         f"python -m bench --clients {' '.join(map(str, args.clients))} "
         f"--cycles {args.cycles} --repeat {args.repeat}"
     )
-    report = _report(command, await _environment(pool), scenarios, runs, judged, reasons)
+    environment = await _environment(pool)
+    report = _report(command, environment, scenarios, follow_ups, runs, judged, reasons)
     args.out.write_text(report, encoding="utf-8")
     return reasons
 
