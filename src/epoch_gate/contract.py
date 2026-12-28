@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
-RESERVED_ARGS = ("receipt_id", "question_id", "distinct_from")
+RESERVED_ARGS = ("question_id", "distinct_from")
 
 _PLAIN = r"[A-Za-z_][A-Za-z0-9_]{0,62}"
 Name = Annotated[str, Field(pattern=rf"^{_PLAIN}$")]

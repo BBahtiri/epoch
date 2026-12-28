@@ -29,19 +29,23 @@ async def refunds(pool: asyncpg.Pool) -> list[int]:
     return [row["amount_minor"] for row in rows]
 
 
-async def refund(gate, amount, receipt=None, contract="refund_reserve"):
-    """Read ord-7 unless a receipt is given, then commit."""
-    if receipt is None:
-        receipt = (await gate.read(contract, "ord-7")).receipt_id
-    return await gate.commit(contract, receipt, {"amount_minor": amount})
+async def ask(gate, amount=7000, contract="refund_reserve", key="ord-7"):
+    return await gate.ask(contract, key, {"amount_minor": amount})
+
+
+async def refund(gate, amount, question=None, contract="refund_reserve"):
+    """Ask about ord-7 unless a question is given, then commit."""
+    if question is None:
+        question = (await ask(gate, amount, contract)).question_id
+    return await gate.commit(contract, question)
 
 
 async def race(pool, contracts, writers, amount, contract="refund_reserve"):
-    """Each writer is its own principal: all read first, then all commit at once."""
+    """Each writer is its own principal: all ask first, then all commit at once."""
     gates = [Gate(pool, contracts, f"agent-{i}") for i in range(writers)]
-    receipts = [(await gate.read(contract, "ord-7")).receipt_id for gate in gates]
-    calls = zip(gates, receipts, strict=True)
-    return await asyncio.gather(*[refund(g, amount, r, contract) for g, r in calls])
+    questions = [(await ask(gate, amount, contract)).question_id for gate in gates]
+    calls = zip(gates, questions, strict=True)
+    return await asyncio.gather(*[gate.commit(contract, q) for gate, q in calls])
 
 
 def fail_at(point: str, error: Exception, times: int):

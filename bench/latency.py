@@ -46,7 +46,7 @@ async def measure(
                 left -= 1
                 amount = next(amounts)
                 started = time.perf_counter()
-                view = await arm.read(pool, agent, order)
+                view = await arm.read(pool, agent, order, amount)
                 reply = await arm.write(pool, agent, order, view, amount)
                 times.append((time.perf_counter() - started) * 1000)
                 if reply.status != "done":

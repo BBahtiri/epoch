@@ -1,4 +1,4 @@
-"""Read facts with a receipt, and write only if they still hold."""
+"""Answer and store questions, and write only while the answer still holds."""
 
 from __future__ import annotations
 
@@ -10,23 +10,27 @@ import logging
 import random
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from functools import partial
 from typing import Any
 
 import asyncpg
 from asyncpg.exceptions._base import DataError as ArgumentEncodingError
 from asyncpg.exceptions._base import InternalClientError
+from pydantic import JsonValue
 
 from .catalog import column_types, key_type
 from .contract import Contract, InvalidArgs, is_storable_text
 from .db import Conn, quote_name, quote_table
-from .outcome import Outcome, ReadResult, agent_facts, agent_value, error, outcome
+from .outcome import Outcome, Question, agent_facts, agent_value, answer, error, outcome
 from .rules import failing_sql, fixed_values
 
 Fault = Callable[[str], Awaitable[None]]
 
-_NOT_FOUND = ReadResult(found=False, facts={}, receipt_id=None)
+_NOT_FOUND = Question(found=False)
 # No contract can name a column like this, so the alias never hides one.
 _ROW = '"epoch row"'
+# A key or an argument that its column cannot hold.
+_MISFITS = (ArgumentEncodingError, asyncpg.DataError, asyncpg.CheckViolationError)
 # The database said no, and the transaction was rolled back.
 _REFUSALS = (
     asyncpg.IntegrityConstraintViolationError,
@@ -57,15 +61,9 @@ class _NoConnection(Exception):
     """No connection within the deadline, so nothing was sent."""
 
 
-def operation_id(
-    principal: str,
-    contract: str,
-    receipt_id: str,
-    args: Mapping[str, object],
-    distinct_from: str | None,
-) -> str:
+def operation_id(principal: str, contract: str, question_id: str, distinct_from: str | None) -> str:
     """The same call is the same operation, however often it is sent."""
-    parts = [principal, contract, receipt_id, dict(args), distinct_from]
+    parts = [principal, contract, question_id, distinct_from]
     canonical = json.dumps(parts, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -109,39 +107,42 @@ class Gate:
     def contracts(self) -> Mapping[str, Contract]:
         return self._contracts
 
-    async def read(self, contract: str, key: str | int) -> ReadResult:
+    async def ask(self, contract: str, key: str | int, args: Mapping[str, object]) -> Question:
+        """Whether the rules allow this now. Raises InvalidArgs if the arguments do not fit."""
         found = self._contracts[contract]
+        checked = found.validate_args(args)
         async with self._connection() as conn:
             if not await self._key_fits(conn, found, key):
                 return _NOT_FOUND
-            # A limit short of the deadline, so that the database stops waiting too.
-            issued = await self._issue_receipt(conn, found, key, limit_s=self._deadline_s / 2)
-        if issued is None:
+            try:
+                # A limit short of the deadline, so that the database stops waiting too.
+                stored = await self._store(conn, found, key, checked, limit_s=self._deadline_s / 2)
+            except _MISFITS as misfit:
+                if not await self._exists(conn, found, key):
+                    return _NOT_FOUND
+                raise InvalidArgs("an argument does not fit its column") from misfit
+        if stored is None:
             return _NOT_FOUND
-        receipt_id, seen = issued
-        return ReadResult(found=True, facts=agent_facts(seen), receipt_id=receipt_id)
+        return answer(
+            stored["question_id"],
+            stored["failing"],
+            agent_facts(stored["seen"]),
+            watched=not found.caps,
+        )
 
     async def commit(
-        self,
-        contract: str,
-        receipt_id: str,
-        args: Mapping[str, object],
-        distinct_from: str | None = None,
+        self, contract: str, question_id: str, distinct_from: str | None = None
     ) -> Outcome:
         found = self._contracts[contract]
-        if type(receipt_id) is not str or not is_storable_text(receipt_id):
-            return error("UNKNOWN_RECEIPT")
+        if type(question_id) is not str or not is_storable_text(question_id):
+            return error("UNKNOWN_QUESTION")
         if distinct_from is not None and (
             type(distinct_from) is not str or not is_storable_text(distinct_from)
         ):
             return error("INVALID_ARGS")
-        try:
-            checked = found.validate_args(args)
-        except InvalidArgs:
-            return error("INVALID_ARGS")
         for attempt in range(1, _ATTEMPTS + 1):
             try:
-                result = await self._attempt(found, receipt_id, checked, distinct_from)
+                result = await self._attempt(found, question_id, distinct_from)
                 await self._at("after_commit")
                 return result
             except _NoConnection:
@@ -185,48 +186,44 @@ class Gate:
             await self._fault(point)
 
     async def _attempt(
-        self,
-        contract: Contract,
-        receipt_id: str,
-        args: dict[str, int | str | bool],
-        distinct_from: str | None,
+        self, contract: Contract, question_id: str, distinct_from: str | None
     ) -> Outcome:
         """One transaction: check, write and record the outcome, or none of them."""
-        operation = operation_id(self._principal, contract.name, receipt_id, args, distinct_from)
+        operation = operation_id(self._principal, contract.name, question_id, distinct_from)
         async with self._connection() as conn, conn.transaction(isolation="read_committed"):
             await conn.execute(
                 f"set local lock_timeout = {int(self._lock_timeout_ms)}; "
                 "set local statement_timeout = 5000"
             )
-            receipt = await conn.fetchrow(
-                "select contract_digest, target_key, seen from epoch.receipts "
-                "where receipt_id = $1 and principal = $2 and contract = $3",
-                receipt_id,
+            question = await conn.fetchrow(
+                "select question_id, case_id, successor, contract_digest, target_key, args, seen, "
+                "offers from epoch.questions "
+                "where question_id = $1 and principal = $2 and contract = $3 for no key update",
+                question_id,
                 self._principal,
                 contract.name,
             )
-            if receipt is None:
-                return error("UNKNOWN_RECEIPT")
+            if question is None:
+                return error("UNKNOWN_QUESTION")
             claimed = await conn.fetchval(
-                "insert into epoch.operations (operation_id, receipt_id, principal, contract, "
-                "target_key, args, status, code, result) "
-                "values ($1, $2, $3, $4, $5, $6, 'PENDING', '', '{}') "
+                "insert into epoch.operations (operation_id, question_id, case_id, principal, "
+                "contract, target_key, args, status, code, result) "
+                "values ($1, $2, $3, $4, $5, $6, $7, 'PENDING', '', '{}') "
                 "on conflict (operation_id) do nothing returning operation_id",
                 operation,
-                receipt_id,
+                question_id,
+                question["case_id"],
                 self._principal,
                 contract.name,
-                receipt["target_key"],
-                args,
+                question["target_key"],
+                question["args"],
             )
             if claimed is None:  # this exact call already ran: hand back what it got
                 first = await conn.fetchval(
                     "select result from epoch.operations where operation_id = $1", operation
                 )
                 return Outcome(**first, replayed=True)
-            result = await self._decide(
-                conn, contract, receipt_id, receipt, operation, args, distinct_from
-            )
+            result = await self._decide(conn, contract, question, operation, distinct_from)
             await conn.execute(
                 "update epoch.operations set status = $2, code = $3, result = $4 "
                 "where operation_id = $1",
@@ -242,100 +239,109 @@ class Gate:
         self,
         conn: Conn,
         contract: Contract,
-        receipt_id: str,
-        receipt: asyncpg.Record,
+        question: asyncpg.Record,
         operation: str,
-        args: dict[str, int | str | bool],
         distinct_from: str | None,
     ) -> Outcome:
-        kind = await self._key_kind(conn, contract)
-        key: str | int = receipt["target_key"]
-        if kind == "integer":
+        key: str | int = question["target_key"]
+        if await self._key_kind(conn, contract) == "integer":
             key = int(key)
-        needed = [*contract.show, *contract.guard]
         # A cap counts child rows, so inserting one elsewhere has to wait. Only FOR UPDATE
         # conflicts with the key-share lock that the child's foreign key takes.
         lock = "for update" if contract.caps else "for no key update"
-        row = await self._row(conn, contract, key, needed, lock=lock)
+        row = await self._row(conn, contract, key, contract.show, lock=lock)
         if row is None:
-            return outcome("REJECTED", "NOT_FOUND", operation_id=operation)
-        current = agent_facts({column: row[column] for column in contract.show})
-        # The row is locked, so any other write with this receipt has committed by now.
-        if await conn.fetchval(
-            "select exists (select 1 from epoch.operations "
-            "where receipt_id = $1 and status = 'COMMITTED')",
-            receipt_id,
-        ):
-            return await self._conflict(conn, contract, key, "RECEIPT_USED", operation, current)
-        if receipt["contract_digest"] != contract.digest():
-            return await self._conflict(conn, contract, key, "CONTRACT_CHANGED", operation, current)
-        seen = receipt["seen"]
+            await self._refuse(conn, question, ["NOT_FOUND"])
+            return outcome("REJECTED", "NOT_FOUND", operation_id=operation, failing=["NOT_FOUND"])
+        reply = partial(outcome, operation_id=operation, current=agent_facts(row))
+        # The question is locked, so any other write of its case has committed by now.
+        checks = await self._checks(conn, contract, key, question)
+        if checks["used"]:
+            return reply("CONFLICT", "QUESTION_USED")
+        if question["successor"] is not None:
+            return reply("CONFLICT", "QUESTION_REPLACED")
+        if question["contract_digest"] != contract.digest():
+            try:
+                contract.validate_args(question["args"])
+            except InvalidArgs:  # a successor could then write what the new contract forbids
+                return reply("CONFLICT", "QUESTION_OUTDATED")
+            new = await self._renew(conn, contract, key, question)
+            return reply("CONFLICT", "CONTRACT_CHANGED", **new)
+        seen = question["seen"]
         if any(not _same(seen[column], row[column]) for column in contract.guard):
-            changed = {
+            changed: dict[str, JsonValue] = {
                 column: {"seen": agent_value(seen[column]), "now": agent_value(row[column])}
                 for column in contract.show
                 if not _same(seen[column], row[column])
             }
-            return await self._conflict(conn, contract, key, "STALE", operation, current, changed)
-        earlier = await self._same_recent_write(conn, contract, receipt["target_key"], args)
+            new = await self._renew(conn, contract, key, question)
+            return reply("CONFLICT", "STALE", changed=changed, **new)
+        earlier = checks["earlier"]
         if earlier is not None and earlier != distinct_from:
-            return await self._conflict(
-                conn, contract, key, "POSSIBLE_DUPLICATE", operation, current, duplicate_of=earlier
+            return reply(
+                "CONFLICT",
+                "POSSIBLE_DUPLICATE",
+                question_id=question["question_id"],
+                duplicate_of=earlier,
             )
-        failing = await self._failing(conn, contract, key, args)
+        failing = checks["failing"]
         if failing:
-            return outcome(
-                "REJECTED", failing[0], operation_id=operation, current=current, failing=failing
-            )
-        await self._write(conn, contract, key, operation, args)
+            await self._refuse(conn, question, failing)
+            return reply("REJECTED", failing[0], failing=failing)
+        await self._write(conn, contract, key, operation, question["args"])
         after = await self._row(conn, contract, key, contract.show)
         return outcome("COMMITTED", "OK", operation_id=operation, current=agent_facts(after or {}))
 
-    async def _conflict(
-        self,
-        conn: Conn,
-        contract: Contract,
-        key: str | int,
-        code: str,
-        operation: str,
-        current: dict[str, Any],
-        changed: dict[str, Any] | None = None,
-        duplicate_of: str | None = None,
-    ) -> Outcome:
-        """A conflict comes with a new receipt, so the agent can decide again at once."""
-        issued = await self._issue_receipt(conn, contract, key)
-        return outcome(
-            "CONFLICT",
-            code,
-            operation_id=operation,
-            current=current,
-            changed=changed,
-            receipt_id=issued[0] if issued else None,
-            duplicate_of=duplicate_of,
-        )
-
-    async def _same_recent_write(
-        self,
-        conn: Conn,
-        contract: Contract,
-        target_key: str,
-        args: dict[str, int | str | bool],
-    ) -> str | None:
-        """The latest identical write by this principal inside the contract's window."""
-        if not contract.duplicate_window_minutes:
-            return None
-        earlier: str | None = await conn.fetchval(
-            "select operation_id from epoch.operations "
-            "where principal = $1 and contract = $2 and target_key = $3 and args = $4 "
-            "and status = 'COMMITTED' and created_at > now() - make_interval(mins => $5) "
-            "order by created_at desc limit 1",
-            self._principal,
+    async def _checks(
+        self, conn: Conn, contract: Contract, key: str | int, question: asyncpg.Record
+    ) -> asyncpg.Record:
+        """Whether the case has a write, the latest identical write by this principal inside
+        the contract's window, and every rule and cap that fails."""
+        # A new statement, so under READ COMMITTED it sees everything committed
+        # before the row lock was granted.
+        failing = failing_sql(contract, await self._types(conn, contract), "v.args", "v.fixed")
+        target = contract.target
+        checks = await conn.fetchrow(
+            "select exists (select 1 from epoch.operations as o "
+            "where o.case_id = $4 and o.status = 'COMMITTED') as used, "
+            "(select o.operation_id from epoch.operations as o "
+            "where o.contract = $5 and o.target_key = $6 and o.status = 'COMMITTED' "
+            "and o.principal = $7 and o.args = v.args "
+            "and $8 > 0 and o.created_at > now() - make_interval(mins => $8) "
+            f"order by o.created_at desc limit 1) as earlier, {failing} as failing "
+            f"from {quote_table(target.table)} as t "
+            "cross join (select $2::jsonb as args, $3::jsonb as fixed) as v "
+            f"where t.{quote_name(target.key)} = $1",
+            key,
+            question["args"],
+            fixed_values(contract),
+            question["case_id"],
             contract.name,
-            target_key,
-            args,
+            question["target_key"],
+            self._principal,
             contract.duplicate_window_minutes,
         )
-        return earlier
+        if checks is None:
+            raise LookupError("a locked row has gone")
+        return checks
+
+    async def _refuse(self, conn: Conn, question: asyncpg.Record, failing: list[str]) -> None:
+        """Keep the reasons, and let the watch start again from here."""
+        await conn.execute(
+            "update epoch.questions set failing = $2, passing_since = null, reopened_at = null "
+            "where question_id = $1",
+            question["question_id"],
+            failing,
+        )
+
+    async def _renew(
+        self, conn: Conn, contract: Contract, key: str | int, question: asyncpg.Record
+    ) -> dict[str, Any]:
+        """Replace the question, so that the agent can decide again at once."""
+        new = await self._store(conn, contract, key, question["args"], replaces=question)
+        if new is None:
+            raise LookupError("a locked row has gone")
+        return {"question_id": new["question_id"], "failing": new["failing"]}
 
     async def _row(
         self,
@@ -355,28 +361,11 @@ class Gate:
         row: dict[str, Any] | None = await conn.fetchval(statement, key)
         return row
 
-    async def _failing(
-        self,
-        conn: Conn,
-        contract: Contract,
-        key: str | int,
-        args: dict[str, int | str | bool],
-    ) -> list[str]:
-        """The code of every rule and cap this write would break."""
-        # A new statement, so under READ COMMITTED it sees everything committed
-        # before the row lock was granted.
-        types = await self._types(conn, contract)
-        target = contract.target
-        failing: list[str] = await conn.fetchval(
-            f"select {failing_sql(contract, types, 'v.args', 'v.fixed')} "
-            f"from {quote_table(target.table)} as t "
-            "cross join (select $2::jsonb as args, $3::jsonb as fixed) as v "
-            f"where t.{quote_name(target.key)} = $1",
-            key,
-            args,
-            fixed_values(contract),
-        )
-        return failing
+    async def _exists(self, conn: Conn, contract: Contract, key: str | int) -> bool:
+        try:
+            return await self._row(conn, contract, key, [contract.target.key]) is not None
+        except _MISFITS:  # not a UUID, or a number too large for the column
+            return False
 
     async def _write(
         self,
@@ -433,30 +422,51 @@ class Gate:
             return type(key) is int
         return type(key) is str and is_storable_text(key)
 
-    async def _issue_receipt(
-        self, conn: Conn, contract: Contract, key: str | int, *, limit_s: float | None = None
-    ) -> tuple[str, dict[str, Any]] | None:
-        """Store what the agent is about to be shown, in one statement with reading it."""
-        receipt_id = "rcpt_" + secrets.token_urlsafe(16)
+    async def _store(
+        self,
+        conn: Conn,
+        contract: Contract,
+        key: str | int,
+        args: Mapping[str, object],
+        *,
+        replaces: asyncpg.Record | None = None,
+        offered: bool = False,
+        limit_s: float | None = None,
+    ) -> asyncpg.Record | None:
+        """Store a question, or return None if there is no such record. One statement reads the
+        facts, tests the rules and keeps both, so all of it describes the same row."""
+        question_id = "q_" + secrets.token_urlsafe(16)
+        failing = failing_sql(contract, await self._types(conn, contract), "v.args", "v.fixed")
         key_column = quote_name(contract.target.key)
-        statement = (
-            "insert into epoch.receipts "
-            "(receipt_id, principal, contract, contract_digest, target_key, seen) "
-            f"select $2, $3, $4, $5, t.{key_column}::text, "
-            f"(select to_jsonb({_ROW}) from (select {_columns(contract.show)}) as {_ROW}) "
-            f"from {quote_table(contract.target.table)} as t where t.{key_column} = $1 "
-            "returning seen"
+        stored = await conn.fetchrow(
+            "insert into epoch.questions (question_id, case_id, principal, contract, "
+            "contract_digest, target_key, args, seen, failing, offers, answer_by) "
+            f"select $2, $3, $4, $5, $6, t.{key_column}::text, v.args, "
+            f"(select to_jsonb({_ROW}) from (select {_columns(contract.show)}) as {_ROW}), "
+            # Only an offer that the agent can act on counts.
+            "r.failing, $9::int + ($10 and r.failing = '{}')::int, "
+            "now() + make_interval(mins => $11) "
+            f"from {quote_table(contract.target.table)} as t "
+            "cross join (select $7::jsonb as args, $8::jsonb as fixed) as v "
+            f"cross join lateral (select {failing} as failing) as r "
+            f"where t.{key_column} = $1 returning question_id, seen, failing",
+            key,
+            question_id,
+            question_id if replaces is None else replaces["case_id"],
+            self._principal,
+            contract.name,
+            contract.digest(),
+            args,
+            fixed_values(contract),
+            0 if replaces is None else replaces["offers"],
+            offered,
+            contract.follow_up.answer_within_minutes,
+            timeout=limit_s,
         )
-        try:
-            seen = await conn.fetchval(
-                statement,
-                key,
-                receipt_id,
-                self._principal,
-                contract.name,
-                contract.digest(),
-                timeout=limit_s,
+        if stored is not None and replaces is not None:
+            await conn.execute(
+                "update epoch.questions set successor = $2 where question_id = $1",
+                replaces["question_id"],
+                question_id,
             )
-        except (ArgumentEncodingError, asyncpg.DataError):
-            return None  # not a UUID, or a number too large for the column: no such record
-        return None if seen is None else (receipt_id, seen)
+        return stored

@@ -1,4 +1,7 @@
-"""Four ways to write a refund. Each gives an agent a read and a write."""
+"""Four ways to write a refund. Each gives an agent a read and a write.
+
+A read names the amount that the agent has in mind. Only Epoch uses it.
+"""
 
 from __future__ import annotations
 
@@ -54,7 +57,7 @@ async def reset(pool: asyncpg.Pool) -> None:
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute(_SETUP)
         await conn.execute(
-            "truncate shop.refunds, shop.orders, epoch.operations, epoch.receipts, "
+            "truncate shop.refunds, shop.orders, epoch.operations, epoch.questions, "
             "bench.requests restart identity"
         )
         await conn.execute(_SEED)
@@ -75,7 +78,7 @@ class Reply:
 class Unguarded:
     """Write whatever the agent asks for."""
 
-    async def read(self, pool: asyncpg.Pool, agent: str, order: str) -> View:
+    async def read(self, pool: asyncpg.Pool, agent: str, order: str, amount: int) -> View:
         row = await pool.fetchrow(_FACTS, order)
         return View(dict(row), row["version"])
 
@@ -154,14 +157,14 @@ class Epoch:
             self._gates[pool, agent] = Gate(pool, self._contracts, agent)
         return self._gates[pool, agent]
 
-    async def read(self, pool: asyncpg.Pool, agent: str, order: str) -> View:
-        found = await self._gate(pool, agent).read("refund_reserve", order)
-        return View(found.facts, found.receipt_id)
+    async def read(self, pool: asyncpg.Pool, agent: str, order: str, amount: int) -> View:
+        question = await self._gate(pool, agent).ask(
+            "refund_reserve", order, {"amount_minor": amount}
+        )
+        return View(question.facts, question.question_id)
 
     async def write(self, pool, agent, order, view, amount, confirm=None) -> Reply:
-        outcome = await self._gate(pool, agent).commit(
-            "refund_reserve", view.token, {"amount_minor": amount}, confirm
-        )
+        outcome = await self._gate(pool, agent).commit("refund_reserve", view.token, confirm)
         if outcome.status == "COMMITTED":
             return Reply("done")
         if outcome.code == "STALE":

@@ -9,23 +9,59 @@ from pydantic import JsonValue
 
 _MESSAGES = {
     "OK": "Done. Do not send this again.",
-    "STALE": "Facts changed since you read them. Review `changed`, decide again, "
-    "and use the new receipt.",
+    "STALE": "Facts changed since you asked. Review `changed`, decide again, "
+    "and use the new question_id.",
     "CONTRACT_CHANGED": "The rules for this action changed. Review `current` "
-    "and use the new receipt.",
-    "RECEIPT_USED": "This receipt already produced a write. Review `current` "
-    "before using the new receipt.",
-    "POSSIBLE_DUPLICATE": "You already did exactly this recently. If this is a separate action, "
+    "and use the new question_id.",
+    "QUESTION_OUTDATED": "The arguments for this action changed, and this question no longer fits "
+    "them. Nothing was written. Ask again.",
+    "QUESTION_USED": "This question already produced a write. For a separate action, ask again.",
+    "QUESTION_REPLACED": "A newer question took the place of this one. Nothing was written. "
+    "Ask again.",
+    "POSSIBLE_DUPLICATE": "A write like this already went through. If yours is a separate action, "
     "send it again with `distinct_from` set to `duplicate_of`.",
     "NOT_FOUND": "The record no longer exists.",
     "BUSY": "The record is busy. Nothing was written. Send the identical call again.",
     "OUTCOME_UNKNOWN": "The result is unknown. Send the identical call again to find out.",
-    "READ_FAILED": "The read failed. Nothing was written.",
+    "ASK_FAILED": "The question was not answered. Nothing was written. Ask again.",
     "INVALID_ARGS": "The arguments are not valid. Nothing was written.",
-    "UNKNOWN_RECEIPT": "Read the record first. Nothing was written.",
+    "UNKNOWN_QUESTION": "Ask first. Nothing was written.",
     "DB_REFUSED": "The database refused the change. Nothing was written.",
 }
 _RULE_MESSAGE = "A limit or rule blocks this action."
+
+
+_ALLOWED = (
+    "The rules allow this. Commit with this question_id, or close it if it should not happen."
+)
+_BLOCKED = "The rules block this, see `failing`."
+_WATCHED = " The question stays on file and comes back if the reasons go away."
+
+
+@dataclass(frozen=True)
+class Question:
+    """The answer to an ask."""
+
+    found: bool
+    allowed: bool = False
+    failing: list[str] = field(default_factory=list)
+    facts: dict[str, JsonValue] = field(default_factory=dict)
+    question_id: str | None = None
+    message: str = "No such record. Nothing was stored."
+
+
+def answer(
+    question_id: str, failing: list[str], facts: dict[str, JsonValue], *, watched: bool
+) -> Question:
+    blocked = _BLOCKED + _WATCHED if watched else _BLOCKED
+    return Question(
+        found=True,
+        allowed=not failing,
+        failing=failing,
+        facts=facts,
+        question_id=question_id,
+        message=blocked if failing else _ALLOWED,
+    )
 
 
 @dataclass(frozen=True)
@@ -37,7 +73,7 @@ class Outcome:
     current: dict[str, JsonValue] = field(default_factory=dict)
     changed: dict[str, JsonValue] = field(default_factory=dict)
     failing: list[str] = field(default_factory=list)
-    receipt_id: str | None = None
+    question_id: str | None = None
     duplicate_of: str | None = None
     message: str = ""
 
@@ -56,7 +92,7 @@ def outcome(
     current: dict[str, JsonValue] | None = None,
     changed: dict[str, JsonValue] | None = None,
     failing: list[str] | None = None,
-    receipt_id: str | None = None,
+    question_id: str | None = None,
     duplicate_of: str | None = None,
 ) -> Outcome:
     # A contract's own rule codes all share one message.
@@ -68,7 +104,7 @@ def outcome(
         current=current or {},
         changed=changed or {},
         failing=failing or [],
-        receipt_id=receipt_id,
+        question_id=question_id,
         duplicate_of=duplicate_of,
         message=message,
     )
@@ -77,13 +113,6 @@ def outcome(
 def error(code: str) -> Outcome:
     """Nothing was recorded."""
     return outcome("ERROR", code)
-
-
-@dataclass(frozen=True)
-class ReadResult:
-    found: bool
-    facts: dict[str, JsonValue]
-    receipt_id: str | None
 
 
 def agent_value(value: object) -> JsonValue:
