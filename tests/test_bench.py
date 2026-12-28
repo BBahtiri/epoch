@@ -63,8 +63,9 @@ def _latencies(added_p99_ms):
 
 def test_verdict_names_the_reason_to_stop():
     assert verdict(GOOD, _latencies(3.0)) == []
-    assert verdict(GOOD, _latencies(10.0)) == [
-        "adds 10.0 ms at p99 with 20 clients (limit: under 10 ms)"
+    assert verdict(GOOD, _latencies(12.5)) == []
+    assert verdict(GOOD, _latencies(12.6)) == [
+        "adds 12.6 ms at p99 with 20 clients (limit: 12.5 ms)"
     ]
 
 

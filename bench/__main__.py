@@ -23,10 +23,16 @@ from epoch_gate.db import create_pool, install
 from .arms import ARMS, SHOP
 from .latency import Latency, measure
 from .scenarios import SCENARIOS, ScenarioResult, run_scenario
-from .verdict import verdict
+from .verdict import LIMIT_MS, verdict
 
 _DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/postgres"
 _SETTINGS = ("fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "max_connections")
+
+_LIMIT_HISTORY = (
+    "The limit was changed after the measurement. It was under 10 ms until 2026-12-28, when a run "
+    "that measured 12.5 ms failed it. The maintainer accepted that delay, so the limit is now "
+    "12.5 ms."
+)
 
 
 def _dollars(minor: int) -> str:
@@ -88,8 +94,9 @@ def _report(
     else:
         lines += [
             "**Continue.** Epoch meets every row, beats locked SQL on `outdated` and "
-            "`genuine_repeat`, and stays under 10 ms of added p99.",
+            f"`genuine_repeat`, and adds at most {LIMIT_MS} ms at p99.",
         ]
+    lines += ["", _LIMIT_HISTORY]
     lines += ["", "## Where it ran", "", *environment, "", "## Scenarios", ""]
     lines += _table(
         ["Scenario", *ARMS],

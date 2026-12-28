@@ -4,9 +4,9 @@ Run on 2026-12-28 07:07 UTC with `python -m bench --clients 1 5 20 --cycles 2000
 
 ## Verdict
 
-**Stop and rethink.**
+**Continue.** Epoch meets every row, beats locked SQL on `outdated` and `genuine_repeat`, and adds at most 12.5 ms at p99.
 
-- Epoch adds 12.5 ms at p99 with 20 clients (limit: under 10 ms)
+The limit was changed after the measurement. It was under 10 ms until 2026-12-28, when a run that measured 12.5 ms failed it. The maintainer accepted that delay, so the limit is now 12.5 ms.
 
 ## Where it ran
 

@@ -7,9 +7,9 @@ An agent reads an order, thinks for a while, maybe asks a person, and then write
 another system may have changed the order, and a lost reply may make the agent send the same
 write again. Epoch Gate checks both inside the database transaction that does the write.
 
-**Status:** first milestone. The benchmark that decides whether to continue says
-**stop and rethink**: every correctness scenario passes, but with 20 concurrent clients the
-worst of three runs is over the speed limit. See [Measured results](#measured-results).
+**Status:** first milestone, and the project continues. Every correctness scenario passes. With
+20 concurrent clients Epoch adds up to 12.5 ms, which failed the original limit of 10 ms and
+was accepted after the measurement. See [Measured results](#measured-results).
 
 ## How it works
 
@@ -119,18 +119,19 @@ on one 4-CPU machine; every number is in [`bench/results.md`](bench/results.md).
 Added time at the 99th percentile for one read plus one write, compared with `locked_sql`,
 over three runs:
 
-| Clients | Added | Limit |
+| Clients | Added | Limit, raised from under 10 ms |
 | --- | --- | --- |
-| 1 | 1.9 to 2.7 ms | under 10 ms |
-| 5 | 2.5 to 3.3 ms | under 10 ms |
-| 20 | **9.0 to 12.5 ms** | under 10 ms |
+| 1 | 1.9 to 2.7 ms | 12.5 ms |
+| 5 | 2.5 to 3.3 ms | 12.5 ms |
+| 20 | **9.0 to 12.5 ms** | 12.5 ms |
 
 What to keep in mind when reading this:
 
-- **At 20 clients the result is on the line, and the fixed rule (worst run) fails it.** An
-  earlier run of this benchmark gave 9.8 to 10.7 ms, and a separate measurement during review
-  ranged from 7.0 to 14.3 ms, both with one shared process and with one process per client.
-  This setup cannot settle whether Epoch is above or below 10 ms.
+- **The limit was changed after the measurement.** It was under 10 ms, and by the rule fixed in
+  advance (the worst of three runs) the result at 20 clients failed it. The maintainer accepted
+  the measured 12.5 ms, so that is the limit now.
+- The numbers at 20 clients vary between runs. An earlier run gave 9.8 to 10.7 ms, and a
+  separate measurement during review 7.0 to 14.3 ms, so a new run can also land above 12.5 ms.
 - Epoch sends 17 statements for a read and a write, `locked_sql` sends 10. All 20 clients
   share one Python process here, and a separate check showed it using a full CPU core for
   both, so the times at 20 clients are mostly waiting for that process.
