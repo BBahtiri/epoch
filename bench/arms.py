@@ -1,4 +1,4 @@
-"""Four ways to write a refund. Each gives an agent a read and a write.
+"""Five ways to write a refund. Each gives an agent a read and a write.
 
 A read names the amount that the agent has in mind. Only Epoch uses it.
 """
@@ -24,7 +24,7 @@ from epoch_gate.gate import Gate
 SHOP = Path(__file__).parent.parent / "examples" / "shop"
 _DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/postgres"
 
-# Added to every arm's database, so that all four work on the same tables. Only
+# Added to every arm's database, so that all of them work on the same tables. Only
 # `exact_version` maintains the version column, and only `locked_sql` uses bench.requests.
 _SETUP = """
 alter table shop.orders add column if not exists version bigint not null default 0;
@@ -52,6 +52,10 @@ _REFUND = (
     "values ($1, $2, $3) returning refund_id"
 )
 _TAKE = "update shop.orders set remaining_minor = remaining_minor - $2 where order_id = $1"
+_TAKE_IF_UNCHANGED = (
+    f"{_TAKE} and remaining_minor >= $2 and not hold and status is not distinct from $3 "
+    "returning order_id"
+)
 _TAKE_VERSIONED = (
     "update shop.orders set remaining_minor = remaining_minor - $2, version = version + 1 "
     "where order_id = $1"
@@ -162,6 +166,19 @@ class LockedSql(Unguarded):
         return Reply("done")
 
 
+class ConditionalUpdate(Unguarded):
+    """One UPDATE that repeats the rules and the status that was read. Short, and strong
+    against old facts, but it knows nothing about repeats."""
+
+    async def write(self, pool, agent, order, view, amount, confirm=None) -> Reply:
+        async with pool.acquire() as conn, conn.transaction():
+            taken = await conn.fetchval(_TAKE_IF_UNCHANGED, order, amount, view.facts["status"])
+            if taken is None:
+                return Reply("refused")
+            await conn.execute(_REFUND, order, amount, None)
+        return Reply("done")
+
+
 class ExactVersion(Unguarded):
     """Accept a write only if the row's version is the one that was read."""
 
@@ -212,6 +229,7 @@ Arm = Unguarded | Epoch
 ARMS: dict[str, Arm] = {
     "unguarded": Unguarded(),
     "locked_sql": LockedSql(),
+    "conditional_update": ConditionalUpdate(),
     "exact_version": ExactVersion(),
     "epoch": Epoch(),
 }

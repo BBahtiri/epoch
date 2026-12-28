@@ -18,6 +18,9 @@ EXPECTED = {  # arm, scenario -> field, value
     ("locked_sql", "lost_reply_same_call"): ("refunds", 1),  # the baseline does dedupe
     ("locked_sql", "over_limit"): ("paid_minor", 7000),
     ("exact_version", "all_valid"): ("attempts", 210),
+    ("conditional_update", "outdated"): ("accepted", 0),  # the hardest ordinary competitor
+    ("conditional_update", "over_limit"): ("paid_minor", 7000),
+    ("conditional_update", "lost_reply_same_call"): ("refunds", 2),
 }
 
 
