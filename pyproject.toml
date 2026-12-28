@@ -9,6 +9,16 @@ description = "MCP gate for agent writes to PostgreSQL: checked, only once, and 
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+authors = [{ name = "Betim Bahtiri" }]
+keywords = ["mcp", "ai-agents", "postgresql", "idempotency", "guardrails"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Database",
+  "Typing :: Typed",
+]
 requires-python = ">=3.12"
 dependencies = [
   "mcp>=2.4,<3",
@@ -16,6 +26,11 @@ dependencies = [
   "pydantic>=2.14,<3",
   "pyyaml>=6,<7",
 ]
+
+[project.urls]
+Source = "https://github.com/BBahtiri/epoch"
+Documentation = "https://github.com/BBahtiri/epoch/blob/main/docs/HOW-IT-WORKS.md"
+Issues = "https://github.com/BBahtiri/epoch/issues"
 
 [project.scripts]
 epoch-gate = "epoch_gate.__main__:main"

@@ -9,13 +9,13 @@
   <a href="https://github.com/BBahtiri/epoch/actions/workflows/ci.yml"><img src="https://github.com/BBahtiri/epoch/actions/workflows/ci.yml/badge.svg?branch=main" alt="Test status"></a>
   <img src="https://img.shields.io/badge/PostgreSQL-16%2B-336791?logo=postgresql&logoColor=white" alt="PostgreSQL 16 or newer">
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12 or newer">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-34A853" alt="Apache 2.0 license"></a>
+  <a href="https://github.com/BBahtiri/epoch/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-34A853" alt="Apache 2.0 license"></a>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.png">
-    <img src="docs/images/story-light.png" alt="At 10:00 the agent refuses a $70 refund because the order is on hold. At 12:00 the hold is lifted. Without Epoch nothing happens, because nobody wrote down that there was a question. With Epoch, the no comes back to the agent about ten minutes later and the refund is paid." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BBahtiri/epoch/main/docs/images/story-dark.png">
+    <img src="https://raw.githubusercontent.com/BBahtiri/epoch/main/docs/images/story-light.png" alt="At 10:00 the agent refuses a $70 refund because the order is on hold. At 12:00 the hold is lifted. Without Epoch nothing happens, because nobody wrote down that there was a question. With Epoch, the no comes back to the agent about ten minutes later and the refund is paid." width="100%">
   </picture>
 </p>
 
@@ -40,14 +40,14 @@ works with any agent that can use MCP tools.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.png">
-    <img src="docs/images/how-it-works-light.png" alt="The agent asks. If your rules allow it, Epoch checks again and writes once to your own table. If not, the no stays on file, is tested every minute, and goes back to the agent when its reason is gone." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BBahtiri/epoch/main/docs/images/how-it-works-dark.png">
+    <img src="https://raw.githubusercontent.com/BBahtiri/epoch/main/docs/images/how-it-works-light.png" alt="The agent asks. If your rules allow it, Epoch checks again and writes once to your own table. If not, the no stays on file, is tested every minute, and goes back to the agent when its reason is gone." width="100%">
   </picture>
 </p>
 
 You describe each action once, in a short file called a contract. It names the table, the facts
 that matter and your rules. This is the core of the
-[refund example](examples/shop/contracts/refund_reserve.yaml):
+[refund example](https://github.com/BBahtiri/epoch/blob/main/examples/shop/contracts/refund_reserve.yaml):
 
 ```yaml
 name: refund_reserve
@@ -75,15 +75,15 @@ And you have two commands: `epoch-gate watch` tests the refusals every minute, a
 ## Try it
 
 You need [Docker](https://docs.docker.com/get-started/get-docker/) and
-[uv](https://docs.astral.sh/uv/). This starts a database with one example order:
+[uv](https://docs.astral.sh/uv/), which gets Epoch from [PyPI](https://pypi.org/project/epoch-gate/)
+and runs it. The clone is only for the example. This starts a database with one order:
 
 ```sh
 git clone https://github.com/BBahtiri/epoch && cd epoch
 docker compose up -d --wait
-uv sync
 docker compose exec -T postgres psql -U postgres < examples/shop/schema.sql
 export EPOCH_DSN=postgresql://postgres:postgres@localhost:55432/postgres
-uv run epoch-gate init
+uvx epoch-gate init
 ```
 
 <details>
@@ -104,9 +104,9 @@ Add Epoch to your agent's MCP settings, with your own path:
 {
   "mcpServers": {
     "epoch-gate": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/epoch", "epoch-gate", "serve",
-               "--contracts", "examples/shop/contracts", "--principal", "support-bot"],
+      "command": "uvx",
+      "args": ["epoch-gate", "serve", "--contracts", "/path/to/epoch/examples/shop/contracts",
+               "--principal", "support-bot"],
       "env": {"EPOCH_DSN": "postgresql://postgres:postgres@localhost:55432/postgres"}
     }
   }
@@ -129,7 +129,7 @@ Ask your agent to **refund $20 on order `ord-7`**. It asks Epoch and then pays.
 4. Start the watch in a second terminal, with `EPOCH_DSN` set there too:
 
    ```sh
-   uv run epoch-gate watch --contracts examples/shop/contracts --every 5
+   uvx epoch-gate watch --contracts examples/shop/contracts --every 5
    ```
 
 5. Lift the hold. Within five seconds the watch prints `refund_reserve: 1 reopened, 0 deleted`.
@@ -153,7 +153,7 @@ You could build a good part of this yourself. A carefully written query that loo
 refusals every night did as well in four of our five follow-up tests. Epoch also tells you when a
 request was allowed and nobody acted, it answers within minutes instead of overnight, and a new
 action needs a contract instead of new code. All numbers and their weak points are in
-[Benchmarks](docs/BENCHMARKS.md).
+[Benchmarks](https://github.com/BBahtiri/epoch/blob/main/docs/BENCHMARKS.md).
 
 ## Good to know
 
@@ -167,10 +167,12 @@ action needs a contract instead of new code. All numbers and their weak points a
 
 ## More detail
 
-- [How it works in detail](docs/HOW-IT-WORKS.md): every reply, when a no comes back, what is
-  guaranteed and what is not
-- [Use it on your own database](docs/SETUP.md): contracts, database roles, running the watch
-- [Benchmarks](docs/BENCHMARKS.md): all results, how they were measured, how to run them
+- [How it works in detail](https://github.com/BBahtiri/epoch/blob/main/docs/HOW-IT-WORKS.md):
+  every reply, when a no comes back, what is guaranteed and what is not
+- [Use it on your own database](https://github.com/BBahtiri/epoch/blob/main/docs/SETUP.md):
+  contracts, database roles, running the watch
+- [Benchmarks](https://github.com/BBahtiri/epoch/blob/main/docs/BENCHMARKS.md):
+  all results, how they were measured, how to run them
 
 ## Development
 
@@ -179,4 +181,4 @@ docker compose up -d --wait
 uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src && uv run pytest
 ```
 
-Licensed under [Apache 2.0](LICENSE).
+Licensed under [Apache 2.0](https://github.com/BBahtiri/epoch/blob/main/LICENSE).
