@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "epoch-gate"
+version = "0.1.0"
+description = "MCP server that commits an agent's write only if the facts it was shown still hold, and only once."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+  "mcp>=2.4,<3",
+  "asyncpg>=0.32,<1",
+  "pydantic>=2.14,<3",
+  "pyyaml>=6,<7",
+]
+
+[project.scripts]
+epoch-gate = "epoch_gate.__main__:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=9",
+  "pytest-asyncio>=1.5",
+  "ruff>=0.17",
+  "mypy>=2.5",
+  "asyncpg-stubs>=0.32,<0.33",
+  "types-PyYAML>=6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/epoch_gate"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"

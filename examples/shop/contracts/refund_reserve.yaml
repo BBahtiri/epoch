@@ -1,0 +1,17 @@
+name: refund_reserve
+description: Reserve refund credit on an order.
+target: {table: shop.orders, key: order_id}
+show: [remaining_minor, currency, status, hold]   # returned by the read tool
+guard: [currency, status, hold]                   # must be unchanged since the read
+args:
+  amount_minor: {type: integer, minimum: 1}
+require:                                          # checked on the locked row
+  - {code: HOLD, column: hold, op: eq, value: false}
+  - {code: LIMIT, column: remaining_minor, op: gte, arg: amount_minor}
+caps: []                                          # limits on a sum over child rows
+effect:
+  - {column: remaining_minor, op: subtract, arg: amount_minor}
+record:
+  table: shop.refunds
+  values: {order_id: $key, amount_minor: amount_minor, operation_id: $operation_id}
+duplicate_window_minutes: 10
