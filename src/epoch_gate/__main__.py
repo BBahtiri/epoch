@@ -1,4 +1,4 @@
-"""Command line: `epoch-gate init | check | serve`. The database comes from EPOCH_DSN."""
+"""Command line: `epoch-gate init | check | serve | report`. The database comes from EPOCH_DSN."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from .catalog import check_contract, key_type
 from .contract import Contract, ContractError, is_storable_text, load_contracts
 from .db import OldLedger, create_pool, install
 from .gate import Gate
+from .report import as_text, build_report
 from .server import build_server
 
 
@@ -28,7 +29,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("init", help="create the epoch schema")
     check = commands.add_parser("check", help="check contracts against the database")
     serve = commands.add_parser("serve", help="serve the contracts as MCP tools over stdio")
-    for command in (check, serve):
+    report = commands.add_parser("report", help="show how the questions ended")
+    for command in (check, serve, report):
         command.add_argument("--contracts", type=Path, required=True, metavar="DIR")
     serve.add_argument("--principal", required=True, help="the identity this server writes as")
     return parser
@@ -51,6 +53,10 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
             async with pool.acquire() as conn:
                 await install(conn)
             print("epoch schema is ready", file=sys.stderr)
+            return 0
+        if args.command == "report":
+            async with pool.acquire() as conn:
+                print(as_text([await build_report(conn, c) for c in contracts.values()]))
             return 0
         problems = await _problems(pool, contracts)
         if problems:

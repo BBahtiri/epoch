@@ -15,7 +15,7 @@ from epoch_gate.server import build_server
 
 CONTRACTS = SHOP / "contracts"
 KEY_TYPES = {"refund_reserve": "string", "refund_capped": "string"}
-ACTIONS = ("ask", "commit")
+ACTIONS = ("ask", "close", "commit")
 
 
 @pytest.fixture

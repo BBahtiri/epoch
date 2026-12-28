@@ -1,4 +1,4 @@
-"""The MCP face of the gate: one ask tool and one commit tool per contract."""
+"""The MCP face of the gate: an ask, a commit and a close tool per contract."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from mcp.shared.exceptions import MCPError
 from . import __version__
 from .contract import BooleanArg, Contract, IntegerArg, InvalidArgs, StringArg
 from .gate import Gate
-from .outcome import Outcome, error
+from .outcome import CLOSE_REASONS, Outcome, error
 
 _log = logging.getLogger("epoch_gate")
 
@@ -69,7 +69,20 @@ def _tools(contract: Contract, key_type: str) -> list[types.Tool]:
         input_schema=_object_schema(confirmation, ["question_id"]),
         annotations=types.ToolAnnotations(read_only_hint=False, idempotent_hint=True),
     )
-    return [ask, commit]
+    close = types.Tool(
+        name=f"{name}_close",
+        description="Closes a question without writing, and says why. Use customer_withdrew if "
+        "the customer no longer wants it.",
+        input_schema=_object_schema(
+            {
+                "question_id": {"type": "string", "description": f"From {name}_ask."},
+                "reason": {"type": "string", "enum": list(CLOSE_REASONS)},
+            },
+            ["question_id", "reason"],
+        ),
+        annotations=types.ToolAnnotations(read_only_hint=False, idempotent_hint=True),
+    )
+    return [ask, commit, close]
 
 
 def _result(payload: dict[str, Any], *, is_error: bool) -> types.CallToolResult:
@@ -83,7 +96,7 @@ def _result(payload: dict[str, Any], *, is_error: bool) -> types.CallToolResult:
 
 
 def _outcome_result(outcome: Outcome) -> types.CallToolResult:
-    return _result(asdict(outcome), is_error=outcome.status != "COMMITTED")
+    return _result(asdict(outcome), is_error=outcome.status not in ("COMMITTED", "CLOSED"))
 
 
 def build_server(gate: Gate, key_types: Mapping[str, str]) -> Server:
@@ -126,14 +139,25 @@ def build_server(gate: Gate, key_types: Mapping[str, str]) -> Server:
             outcome = error("OUTCOME_UNKNOWN")
         return _outcome_result(outcome)
 
+    async def close(contract: Contract, arguments: dict[str, Any]) -> types.CallToolResult:
+        if set(arguments) != {"question_id", "reason"}:
+            return _outcome_result(error("INVALID_ARGS"))
+        try:
+            outcome = await gate.close(contract.name, **arguments)
+        except Exception as failure:
+            _log.warning("close failed: %s", type(failure).__name__)
+            outcome = error("OUTCOME_UNKNOWN")
+        return _outcome_result(outcome)
+
+    handlers = {"ask": ask, "commit": commit, "close": close}
+
     async def call_tool(
         context: ServerRequestContext[Any], params: types.CallToolRequestParams
     ) -> types.CallToolResult:
         if params.name not in calls:
             raise MCPError(types.INVALID_PARAMS, f"unknown tool: {params.name}")
         contract, action = calls[params.name]
-        handler = ask if action == "ask" else commit
-        return await handler(contract, params.arguments or {})
+        return await handlers[action](contract, params.arguments or {})
 
     return Server(
         "epoch-gate", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool

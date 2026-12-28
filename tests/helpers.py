@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 import asyncpg
 
+from bench.clock import time_passes as time_passes
+from epoch_gate.cases import STATE
 from epoch_gate.gate import Gate
 
 DSN = ""
@@ -27,6 +29,15 @@ async def balance(pool: asyncpg.Pool) -> int:
 async def refunds(pool: asyncpg.Pool) -> list[int]:
     rows = await pool.fetch("select amount_minor from shop.refunds order by refund_id")
     return [row["amount_minor"] for row in rows]
+
+
+async def states(pool):
+    """The state of every case, oldest first."""
+    rows = await pool.fetch(
+        f"select {STATE} as state from epoch.questions as q "
+        "where q.successor is null order by q.created_at"
+    )
+    return [row["state"] for row in rows]
 
 
 async def ask(gate, amount=7000, contract="refund_reserve", key="ord-7"):

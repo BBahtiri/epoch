@@ -21,7 +21,16 @@ from pydantic import JsonValue
 from .catalog import column_types, key_type
 from .contract import Contract, InvalidArgs, is_storable_text
 from .db import Conn, quote_name, quote_table
-from .outcome import Outcome, Question, agent_facts, agent_value, answer, error, outcome
+from .outcome import (
+    CLOSE_REASONS,
+    Outcome,
+    Question,
+    agent_facts,
+    agent_value,
+    answer,
+    error,
+    outcome,
+)
 from .rules import failing_sql, fixed_values
 
 Fault = Callable[[str], Awaitable[None]]
@@ -66,6 +75,10 @@ def operation_id(principal: str, contract: str, question_id: str, distinct_from:
     parts = [principal, contract, question_id, distinct_from]
     canonical = json.dumps(parts, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _is_text(value: object) -> bool:
+    return type(value) is str and is_storable_text(value)
 
 
 def _same(seen: object, now: object) -> bool:
@@ -134,11 +147,9 @@ class Gate:
         self, contract: str, question_id: str, distinct_from: str | None = None
     ) -> Outcome:
         found = self._contracts[contract]
-        if type(question_id) is not str or not is_storable_text(question_id):
+        if not _is_text(question_id):
             return error("UNKNOWN_QUESTION")
-        if distinct_from is not None and (
-            type(distinct_from) is not str or not is_storable_text(distinct_from)
-        ):
+        if distinct_from is not None and not _is_text(distinct_from):
             return error("INVALID_ARGS")
         for attempt in range(1, _ATTEMPTS + 1):
             try:
@@ -161,6 +172,43 @@ class Gate:
                 _log.warning("database refused: %s %s", type(refused).__name__, refused.sqlstate)
                 return error("DB_REFUSED")
         return error("BUSY")
+
+    async def close(self, contract: str, question_id: str, reason: str) -> Outcome:
+        """Note why nothing will be written, on the newest question of the case."""
+        if reason not in CLOSE_REASONS:
+            return error("INVALID_ARGS")
+        if not _is_text(question_id):
+            return error("UNKNOWN_QUESTION")
+        async with self._connection() as conn, conn.transaction(isolation="read_committed"):
+            case = await conn.fetchval(
+                "select case_id from epoch.questions "
+                "where question_id = $1 and principal = $2 and contract = $3",
+                question_id,
+                self._principal,
+                contract,
+            )
+            if case is None:
+                return error("UNKNOWN_QUESTION")
+            for _ in range(_ATTEMPTS):
+                newest = await conn.fetchval(
+                    "select question_id from epoch.questions "
+                    "where case_id = $1 and successor is null for no key update",
+                    case,
+                )
+                if newest is not None:
+                    break
+            else:  # a write in progress replaces the newest question while this waits for it
+                return error("BUSY")
+            if await conn.fetchval(
+                "select exists (select 1 from epoch.operations "
+                "where case_id = $1 and status = 'COMMITTED')",
+                case,
+            ):
+                return error("QUESTION_USED")
+            await conn.execute(
+                "update epoch.questions set closed = $2 where question_id = $1", newest, reason
+            )
+        return outcome("CLOSED", "NOTED")
 
     @contextlib.asynccontextmanager
     async def _connection(self) -> AsyncIterator[Conn]:
@@ -225,8 +273,10 @@ class Gate:
                 return Outcome(**first, replayed=True)
             result = await self._decide(conn, contract, question, operation, distinct_from)
             await conn.execute(
-                "update epoch.operations set status = $2, code = $3, result = $4 "
-                "where operation_id = $1",
+                # The time it was done. It may have waited long for the row, and whoever asked
+                # meanwhile did not see this write.
+                "update epoch.operations set status = $2, code = $3, result = $4, "
+                "created_at = clock_timestamp() where operation_id = $1",
                 operation,
                 result.status,
                 result.code,
@@ -420,7 +470,7 @@ class Gate:
         kind = await self._key_kind(conn, contract)
         if kind == "integer":
             return type(key) is int
-        return type(key) is str and is_storable_text(key)
+        return _is_text(key)
 
     async def _store(
         self,
