@@ -2,8 +2,9 @@
 
 [Back to the README](../README.md)
 
-You need PostgreSQL 16 or newer and Python 3.12 or newer. Run the commands below in your clone of
-this repository, with `uv run` in front, and set `EPOCH_DSN` to the database.
+You need PostgreSQL 16 or newer and Python 3.12 or newer. Install Epoch with
+`pip install epoch-gate`, or put `uvx` in front of the commands below and
+[uv](https://docs.astral.sh/uv/) gets it for you. Set `EPOCH_DSN` to the database.
 
 1. [Write a contract](#1-write-a-contract)
 2. [Create the epoch schema](#2-create-the-epoch-schema)
