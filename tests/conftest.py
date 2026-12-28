@@ -9,7 +9,7 @@ import helpers
 import pytest
 import yaml
 
-from epoch_gate.contract import load_contracts
+from epoch_gate.contract import load_contracts, parse_contract
 from epoch_gate.db import create_pool, install
 
 SERVER_DSN = os.environ.get(
@@ -58,3 +58,11 @@ async def pool(shop):
 @pytest.fixture(scope="session")
 def contracts():
     return load_contracts(SHOP / "contracts")
+
+
+@pytest.fixture
+def typed():
+    """refund_reserve that also shows and guards a decimal and a timestamp."""
+    extra = ["rate", "updated_at"]
+    contract = parse_contract({**RAW, "show": RAW["show"] + extra, "guard": RAW["guard"] + extra})
+    return {contract.name: contract}

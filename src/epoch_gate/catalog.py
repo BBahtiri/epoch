@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-import asyncpg
-
 from .contract import BooleanArg, Contract, IntegerArg, StringArg
+from .db import Conn
 
 _INTEGER_TYPES = {"int2", "int4", "int8", "numeric"}
 _TEXT_TYPES = {"text", "varchar", "bpchar", "uuid"}
@@ -33,7 +32,7 @@ class _Table:
     columns: dict[str, _Column]
 
 
-async def _find_table(conn: asyncpg.Connection, name: str) -> _Table | str:
+async def _find_table(conn: Conn, name: str) -> _Table | str:
     """The table and its columns, or the reason it cannot be used."""
     schema, _, table = name.partition(".")
     row = await conn.fetchrow(
@@ -83,7 +82,7 @@ def _type_problem(table: _Table, column: str, kind: type) -> str | None:
 
 
 class _Checker:
-    def __init__(self, conn: asyncpg.Connection) -> None:
+    def __init__(self, conn: Conn) -> None:
         self.conn = conn
         self.problems: list[str] = []
 
@@ -196,7 +195,7 @@ class _Checker:
                     self.problems.append(f"no {privilege} privilege on {name}")
 
 
-async def check_contract(conn: asyncpg.Connection, contract: Contract) -> list[str]:
+async def check_contract(conn: Conn, contract: Contract) -> list[str]:
     """Every reason this contract would not work here. An empty list means it fits."""
     checker = _Checker(conn)
     await checker.target(contract)
@@ -206,7 +205,7 @@ async def check_contract(conn: asyncpg.Connection, contract: Contract) -> list[s
     return list(dict.fromkeys(checker.problems))
 
 
-async def key_type(conn: asyncpg.Connection, contract: Contract) -> Literal["string", "integer"]:
+async def key_type(conn: Conn, contract: Contract) -> Literal["string", "integer"]:
     table = await _find_table(conn, contract.target.table)
     if isinstance(table, str):
         raise LookupError(table)

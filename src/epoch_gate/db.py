@@ -8,6 +8,9 @@ from functools import partial
 from importlib import resources
 
 import asyncpg
+from asyncpg.pool import PoolConnectionProxy
+
+type Conn = asyncpg.Connection | PoolConnectionProxy
 
 _load_json = partial(json.loads, parse_float=Decimal)
 
@@ -26,7 +29,7 @@ async def create_pool(dsn: str, *, max_size: int = 10) -> asyncpg.Pool:
     )
 
 
-async def install(conn: asyncpg.Connection) -> None:
+async def install(conn: Conn) -> None:
     ledger = resources.files("epoch_gate").joinpath("ledger.sql").read_text(encoding="utf-8")
     async with conn.transaction():
         # `if not exists` still collides when two servers install at the same moment.
