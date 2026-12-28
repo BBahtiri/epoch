@@ -12,8 +12,8 @@ The write itself is checked as well. Between the answer and the write another sy
 changed the order, and a lost reply may make the agent send the same write again. Epoch checks
 both inside the database transaction that does the write.
 
-**Status:** version 0.2.0. All scenarios with scripted agents pass, see
-[Measured results](#measured-results). The check with a real model has not run yet.
+**Status:** version 0.2.0. All scenarios with scripted agents pass, and in 100 chats with a real
+model every refusal left its question. See [Measured results](#measured-results).
 
 ## How it works
 
@@ -204,8 +204,17 @@ What Epoch does not do:
 
 ## Measured results
 
-Every number is in [`bench/results.md`](bench/results.md). PostgreSQL 16 on one 4-CPU machine,
-with scripted agents.
+Every number is in [`bench/results.md`](bench/results.md) and [`bench/chats.md`](bench/chats.md).
+The scenarios ran with scripted agents on PostgreSQL 16, on one 4-CPU machine.
+
+### Does an agent ask first?
+
+Epoch can only follow up a question that was asked. So a large model handled 100 chats in which a
+customer wants $70 back and the rules do not allow it. All 100 left a question with the amount,
+and nothing was paid.
+
+This is an easy test: one model, four ways to ask, and the other tool did not show the hold or the
+remaining credit. An agent that sees these somewhere else may still say no without asking.
 
 ### After a refusal
 
@@ -260,12 +269,12 @@ What to keep in mind when reading this:
 - For two identical refunds, Epoch asks: it replies `POSSIBLE_DUPLICATE`, and the agent has
   to confirm. An agent that does not confirm gets one refund, and knows it.
 - `exact_version` gets a new operation ID for each call here, so a resent call is a new write.
-- No network lies between the clients and the database, and the agents are scripts, not models.
+- No network lies between the clients and the database, and these agents are scripts, not models.
 
 Run it yourself with `uv run python -m bench`. It creates its own database on the server in
 `EPOCH_BENCH_DSN` (by default the one from `compose.yaml`) and drops it afterwards.
-`uv run --group chats python -m bench.chats` lets a real model handle refund requests that the
-rules do not allow. It needs an API key and costs a few dollars.
+`uv run --group chats python -m bench.chats` runs the 100 chats. It needs an API key in
+`ANTHROPIC_API_KEY` and costs about $2.
 
 ## Development
 
