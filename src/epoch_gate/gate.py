@@ -224,7 +224,10 @@ class Gate:
         if kind == "integer":
             key = int(key)
         needed = [*contract.show, *contract.guard]
-        row = await self._row(conn, contract, key, needed, lock="for no key update")
+        # A cap counts child rows, so inserting one elsewhere has to wait. Only FOR UPDATE
+        # conflicts with the key-share lock that the child's foreign key takes.
+        lock = "for update" if contract.caps else "for no key update"
+        row = await self._row(conn, contract, key, needed, lock=lock)
         if row is None:
             return outcome("REJECTED", "NOT_FOUND", operation_id=operation)
         current = agent_facts({column: row[column] for column in contract.show})
@@ -250,7 +253,9 @@ class Gate:
             return await self._conflict(
                 conn, contract, key, "POSSIBLE_DUPLICATE", operation, current, duplicate_of=earlier
             )
-        broken = await self._broken_rule(conn, contract, key, args)
+        broken = await self._broken_rule(conn, contract, key, args) or await self._broken_cap(
+            conn, contract, key, args
+        )
         if broken is not None:
             return outcome("REJECTED", broken, operation_id=operation, current=current)
         await self._write(conn, contract, key, operation, args)
@@ -340,6 +345,31 @@ class Gate:
             )
             if not holds:
                 return rule.code
+        return None
+
+    async def _broken_cap(
+        self,
+        conn: Conn,
+        contract: Contract,
+        key: str | int,
+        args: dict[str, int | str | bool],
+    ) -> str | None:
+        """The code of the first cap this write would exceed."""
+        target = contract.target
+        for cap in contract.caps:
+            # A new statement, so under READ COMMITTED it sees everything committed
+            # before the row lock was granted.
+            holds = await conn.fetchval(
+                f"select (coalesce((select sum(c.{quote_name(cap.sum)}) "
+                f"from {quote_table(cap.table)} as c where c.{quote_name(cap.match)} = $2), 0) "
+                f"+ $3::numeric <= t.{quote_name(cap.max_column)}) is true "
+                f"from {quote_table(target.table)} as t where t.{quote_name(target.key)} = $1",
+                key,
+                key,
+                args[cap.arg],
+            )
+            if not holds:
+                return cap.code
         return None
 
     async def _write(

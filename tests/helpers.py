@@ -67,3 +67,29 @@ async def locked_by_another_system(query: str = "select * from shop.orders for u
     finally:
         await transaction.rollback()
         await conn.close()
+
+
+class _Other:
+    def __init__(self, transaction) -> None:
+        self._transaction = transaction
+        self.committed = False
+
+    async def commit(self) -> None:
+        await self._transaction.commit()
+        self.committed = True
+
+
+@asynccontextmanager
+async def uncommitted(query: str):
+    """Another system's write that stays open until `commit` is called."""
+    conn = await asyncpg.connect(DSN)
+    transaction = conn.transaction()
+    await transaction.start()
+    other = _Other(transaction)
+    try:
+        await conn.execute(query)
+        yield other
+    finally:
+        if not other.committed:
+            await transaction.rollback()
+        await conn.close()

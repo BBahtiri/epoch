@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .contract import BooleanArg, Contract, IntegerArg, StringArg
+from .contract import BooleanArg, Cap, Contract, IntegerArg, StringArg
 from .db import Conn
 
 _INTEGER_TYPES = {"int2", "int4", "int8", "numeric"}
@@ -172,15 +172,40 @@ class _Checker:
                 self.check_type(table, column, _kind_of(contract, None, source))
 
     async def caps(self, contract: Contract) -> None:
+        target = await _find_table(self.conn, contract.target.table)
         for cap in contract.caps:
             table = await self.table(cap.table)
             if table is None:
                 continue
+            if isinstance(target, _Table):
+                await self._check_lock(contract, target, table, cap)
             for column in (cap.sum, cap.match):
                 if self.has_column(table, column):
                     await self.privilege(table, column, "SELECT")
             if cap.sum in table.columns:
                 self.check_type(table, cap.sum, int)
+
+    async def _check_lock(
+        self, contract: Contract, target: _Table, child: _Table, cap: Cap
+    ) -> None:
+        """Only a foreign key makes another system's insert wait for the row lock."""
+        key = contract.target.key
+        if key not in target.columns or cap.match not in child.columns:
+            return  # already reported
+        locks = await self.conn.fetchval(
+            "select exists (select 1 from pg_constraint where contype = 'f' "
+            "and not condeferrable and conrelid = $1::oid and confrelid = $2::oid "
+            "and conkey = array[$3::smallint] and confkey = array[$4::smallint])",
+            child.oid,
+            target.oid,
+            child.columns[cap.match].number,
+            target.columns[key].number,
+        )
+        if not locks:
+            self.problems.append(
+                f"cap {cap.code} needs a foreign key, not deferrable, from "
+                f"{child.name}.{cap.match} to {target.name}.{key}"
+            )
 
     async def ledger(self) -> None:
         for name, privileges in _LEDGER_PRIVILEGES.items():

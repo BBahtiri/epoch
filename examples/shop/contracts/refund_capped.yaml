@@ -1,0 +1,16 @@
+name: refund_capped
+description: Record a refund, keeping all refunds of an order within its total.
+target: {table: shop.orders, key: order_id}
+show: [total_minor, currency, status, hold]
+guard: [currency, status, hold]
+args:
+  amount_minor: {type: integer, minimum: 1}
+require:
+  - {code: HOLD, column: hold, op: eq, value: false}
+caps:                                             # needs a foreign key from match to the key
+  - {code: CAP, table: shop.refunds, sum: amount_minor, match: order_id,
+     arg: amount_minor, max_column: total_minor}
+record:
+  table: shop.refunds
+  values: {order_id: $key, amount_minor: amount_minor, operation_id: $operation_id}
+duplicate_window_minutes: 10
