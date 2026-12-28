@@ -1,6 +1,10 @@
 """Shared helpers. conftest.py sets DSN to the throwaway test database."""
 
+import asyncio
+
 import asyncpg
+
+from epoch_gate.gate import Gate
 
 DSN = ""
 
@@ -21,3 +25,18 @@ async def balance(pool: asyncpg.Pool) -> int:
 async def refunds(pool: asyncpg.Pool) -> list[int]:
     rows = await pool.fetch("select amount_minor from shop.refunds order by refund_id")
     return [row["amount_minor"] for row in rows]
+
+
+async def refund(gate, amount, receipt=None, contract="refund_reserve"):
+    """Read ord-7 unless a receipt is given, then commit."""
+    if receipt is None:
+        receipt = (await gate.read(contract, "ord-7")).receipt_id
+    return await gate.commit(contract, receipt, {"amount_minor": amount})
+
+
+async def race(pool, contracts, writers, amount, contract="refund_reserve"):
+    """Each writer is its own principal: all read first, then all commit at once."""
+    gates = [Gate(pool, contracts, f"agent-{i}") for i in range(writers)]
+    receipts = [(await gate.read(contract, "ord-7")).receipt_id for gate in gates]
+    calls = zip(gates, receipts, strict=True)
+    return await asyncio.gather(*[refund(g, amount, r, contract) for g, r in calls])

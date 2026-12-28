@@ -69,3 +69,18 @@ async def test_receipt_keeps_the_database_spelling_of_the_key(pool):
     key = await pool.fetchval("select target_key from epoch.receipts")
     assert key == "0a000000-0000-0000-0000-00000000000f"
     assert await g.read("t", "not-a-uuid") == NOT_FOUND
+
+
+async def test_columns_named_like_the_queries_aliases(pool):
+    await sql("create table shop.c (id integer primary key, s text, t text)")
+    await sql("insert into shop.c values (1, 'x', 'y')")
+    contract = parse_contract(
+        {
+            "name": "c",
+            "description": "d",
+            "target": {"table": "shop.c", "key": "id"},
+            "show": ["s", "t"],
+            "effect": [{"column": "s", "op": "set", "value": "z"}],
+        }
+    )
+    assert (await Gate(pool, {"c": contract}, "a").read("c", 1)).facts == {"s": "x", "t": "y"}

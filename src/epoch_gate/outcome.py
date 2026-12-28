@@ -2,10 +2,71 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 
 from pydantic import JsonValue
+
+_MESSAGES = {
+    "OK": "Done. Do not send this again.",
+    "STALE": "Facts changed since you read them. Review `changed`, decide again, "
+    "and use the new receipt.",
+    "CONTRACT_CHANGED": "The rules for this action changed. Review `current` "
+    "and use the new receipt.",
+    "NOT_FOUND": "The record no longer exists.",
+    "INVALID_ARGS": "The arguments are not valid. Nothing was written.",
+    "UNKNOWN_RECEIPT": "Read the record first. Nothing was written.",
+    "DB_REFUSED": "The database refused the change. Nothing was written.",
+}
+_RULE_MESSAGE = "A limit or rule blocks this action."
+
+
+@dataclass(frozen=True)
+class Outcome:
+    status: str  # COMMITTED, CONFLICT, REJECTED or ERROR
+    code: str
+    operation_id: str | None = None
+    replayed: bool = False
+    current: dict[str, JsonValue] = field(default_factory=dict)
+    changed: dict[str, JsonValue] = field(default_factory=dict)
+    receipt_id: str | None = None
+    duplicate_of: str | None = None
+    message: str = ""
+
+    def stored(self) -> dict[str, object]:
+        """What a later identical call gets back."""
+        kept = asdict(self)
+        del kept["replayed"]
+        return kept
+
+
+def outcome(
+    status: str,
+    code: str,
+    *,
+    operation_id: str | None = None,
+    current: dict[str, JsonValue] | None = None,
+    changed: dict[str, JsonValue] | None = None,
+    receipt_id: str | None = None,
+    duplicate_of: str | None = None,
+) -> Outcome:
+    # A contract's own rule codes all share one message.
+    message = _RULE_MESSAGE if status == "REJECTED" and code != "NOT_FOUND" else _MESSAGES[code]
+    return Outcome(
+        status=status,
+        code=code,
+        operation_id=operation_id,
+        current=current or {},
+        changed=changed or {},
+        receipt_id=receipt_id,
+        duplicate_of=duplicate_of,
+        message=message,
+    )
+
+
+def error(code: str) -> Outcome:
+    """Nothing was recorded."""
+    return outcome("ERROR", code)
 
 
 @dataclass(frozen=True)
