@@ -16,7 +16,7 @@ import asyncpg
 
 from .cases import STATE
 from .catalog import column_types
-from .contract import Contract, InvalidArgs
+from .contract import Contract
 from .db import Conn, connection, quote_name, quote_table
 from .rules import cast_or_null, failing_sql, fixed_values
 
@@ -121,7 +121,7 @@ class Watcher:
             contract.name,
             contract.follow_up.settle_minutes,
         )
-        due = [row["question_id"] for row in settled if _fits(contract, row["args"])]
+        due = [row["question_id"] for row in settled if contract.accepts(row["args"])]
         if due:
             await conn.execute(
                 "update epoch.questions set reopened_at = now() "
@@ -151,12 +151,3 @@ class Watcher:
                     cases,
                 )
         return len(old)
-
-
-def _fits(contract: Contract, args: Mapping[str, object]) -> bool:
-    """Whether a question asked under an earlier contract could still be written."""
-    try:
-        contract.validate_args(args)
-    except InvalidArgs:
-        return False
-    return True

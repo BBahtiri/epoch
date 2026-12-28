@@ -68,6 +68,25 @@ def answer(
 
 
 @dataclass(frozen=True)
+class Reopened:
+    """An earlier refusal whose reasons have gone."""
+
+    found: bool
+    question_id: str | None = None
+    key: str | int | None = None
+    args: dict[str, JsonValue] = field(default_factory=dict)
+    facts: dict[str, JsonValue] = field(default_factory=dict)
+    first_asked_at: str | None = None
+    message: str = "Nothing to follow up."
+
+
+REOPENED = (
+    "An earlier no can now be a yes. Check that it is still wanted, then commit or close this "
+    "question_id."
+)
+
+
+@dataclass(frozen=True)
 class Outcome:
     status: str  # COMMITTED, CONFLICT, REJECTED, CLOSED or ERROR
     code: str

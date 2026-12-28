@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import random
 import secrets
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -17,13 +18,16 @@ from asyncpg.exceptions._base import DataError as ArgumentEncodingError
 from asyncpg.exceptions._base import InternalClientError
 from pydantic import JsonValue
 
+from .cases import STATE
 from .catalog import column_types, key_type
 from .contract import Contract, InvalidArgs, is_storable_text
 from .db import Conn, NoConnection, connection, quote_name, quote_table
 from .outcome import (
     CLOSE_REASONS,
+    REOPENED,
     Outcome,
     Question,
+    Reopened,
     agent_facts,
     agent_value,
     answer,
@@ -174,50 +178,55 @@ class Gate:
             return error("INVALID_ARGS")
         if not _is_text(question_id):
             return error("UNKNOWN_QUESTION")
-        async with (
-            connection(self._pool, self._deadline_s) as conn,
-            conn.transaction(isolation="read_committed"),
-        ):
-            case = await conn.fetchval(
-                "select case_id from epoch.questions "
-                "where question_id = $1 and principal = $2 and contract = $3",
-                question_id,
-                self._principal,
-                contract,
-            )
-            if case is None:
-                return error("UNKNOWN_QUESTION")
-            for _ in range(_ATTEMPTS):
-                newest = await conn.fetchval(
-                    "select question_id from epoch.questions "
-                    "where case_id = $1 and successor is null for no key update",
-                    case,
+        try:
+            async with self._transaction() as conn:
+                return await self._close(conn, contract, question_id, reason)
+        except (NoConnection, *_TIMEOUTS):
+            return error("BUSY")
+
+    async def reopened(self, contract: str) -> Reopened:
+        """Lend the agent its oldest reopened question, tested again and with current facts."""
+        found = self._contracts[contract]
+        while True:  # every round takes one question off the list
+            async with self._transaction() as conn:
+                old = await conn.fetchrow(
+                    "select q.question_id, q.case_id, q.target_key, q.args, q.offers, "
+                    "(select f.created_at from epoch.questions as f "
+                    "where f.question_id = q.case_id) as first_asked_at "
+                    "from epoch.questions as q where q.contract = $1 and q.principal = $2 "
+                    # On the locked row itself, so that it is tested again if another session
+                    # has just taken the question. Otherwise both would get it.
+                    "and q.successor is null and (q.reopened_at is not null or q.offers > 0) "
+                    f"and {STATE} = 'reopened' "
+                    "order by q.created_at limit 1 for no key update of q skip locked",
+                    contract,
+                    self._principal,
                 )
-                if newest is not None:
-                    break
-            else:  # a write in progress replaces the newest question while this waits for it
-                return error("BUSY")
-            if await conn.fetchval(
-                "select exists (select 1 from epoch.operations "
-                "where case_id = $1 and status = 'COMMITTED')",
-                case,
-            ):
-                return error("QUESTION_USED")
-            await conn.execute(
-                "update epoch.questions set closed = $2 where question_id = $1", newest, reason
-            )
-        return outcome("CLOSED", "NOTED")
+                if old is None:
+                    return Reopened(found=False)
+                await self._at("picked")
+                key = await self._key(conn, found, old["target_key"])
+                if not found.accepts(old["args"]):
+                    await self._refuse(conn, old, ["QUESTION_OUTDATED"])
+                    continue
+                new = await self._store(conn, found, key, old["args"], replaces=old, offered=True)
+                if new is None:
+                    await self._refuse(conn, old, ["NOT_FOUND"])
+                    continue
+            if not new["failing"]:  # otherwise the watch follows the new question
+                return Reopened(
+                    found=True,
+                    question_id=new["question_id"],
+                    key=key,
+                    args=old["args"],
+                    facts=agent_facts(new["seen"]),
+                    first_asked_at=old["first_asked_at"].isoformat(timespec="seconds"),
+                    message=REOPENED,
+                )
 
-    async def _at(self, point: str) -> None:
-        """Where tests make things go wrong."""
-        if self._fault is not None:
-            await self._fault(point)
-
-    async def _attempt(
-        self, contract: Contract, question_id: str, distinct_from: str | None
-    ) -> Outcome:
-        """One transaction: check, write and record the outcome, or none of them."""
-        operation = operation_id(self._principal, contract.name, question_id, distinct_from)
+    @contextlib.asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[Conn]:
+        """A transaction that the database gives up on before its connection is dropped."""
         async with (
             connection(self._pool, self._deadline_s) as conn,
             conn.transaction(isolation="read_committed"),
@@ -226,6 +235,48 @@ class Gate:
                 f"set local lock_timeout = {int(self._lock_timeout_ms)}; "
                 "set local statement_timeout = 5000"
             )
+            yield conn
+
+    async def _at(self, point: str) -> None:
+        """Where tests make things go wrong."""
+        if self._fault is not None:
+            await self._fault(point)
+
+    async def _close(self, conn: Conn, contract: str, question_id: str, reason: str) -> Outcome:
+        case = await conn.fetchval(
+            "select case_id from epoch.questions "
+            "where question_id = $1 and principal = $2 and contract = $3",
+            question_id,
+            self._principal,
+            contract,
+        )
+        if case is None:
+            return error("UNKNOWN_QUESTION")
+        newest = await conn.fetchval(
+            "select question_id from epoch.questions "
+            "where case_id = $1 and successor is null for no key update",
+            case,
+        )
+        if newest is None:  # a write that just finished replaced it while this waited
+            return error("BUSY")
+        # A new statement, so it sees a write that this one waited for.
+        if await conn.fetchval(
+            "select exists (select 1 from epoch.operations "
+            "where case_id = $1 and status = 'COMMITTED')",
+            case,
+        ):
+            return error("QUESTION_USED")
+        await conn.execute(
+            "update epoch.questions set closed = $2 where question_id = $1", newest, reason
+        )
+        return outcome("CLOSED", "NOTED")
+
+    async def _attempt(
+        self, contract: Contract, question_id: str, distinct_from: str | None
+    ) -> Outcome:
+        """One transaction: check, write and record the outcome, or none of them."""
+        operation = operation_id(self._principal, contract.name, question_id, distinct_from)
+        async with self._transaction() as conn:
             question = await conn.fetchrow(
                 "select question_id, case_id, successor, contract_digest, target_key, args, seen, "
                 "offers from epoch.questions "
@@ -276,9 +327,7 @@ class Gate:
         operation: str,
         distinct_from: str | None,
     ) -> Outcome:
-        key: str | int = question["target_key"]
-        if await self._key_kind(conn, contract) == "integer":
-            key = int(key)
+        key = await self._key(conn, contract, question["target_key"])
         # A cap counts child rows, so inserting one elsewhere has to wait. Only FOR UPDATE
         # conflicts with the key-share lock that the child's foreign key takes.
         lock = "for update" if contract.caps else "for no key update"
@@ -294,9 +343,8 @@ class Gate:
         if question["successor"] is not None:
             return reply("CONFLICT", "QUESTION_REPLACED")
         if question["contract_digest"] != contract.digest():
-            try:
-                contract.validate_args(question["args"])
-            except InvalidArgs:  # a successor could then write what the new contract forbids
+            if not contract.accepts(question["args"]):
+                # A successor could then write what the new contract forbids.
                 return reply("CONFLICT", "QUESTION_OUTDATED")
             new = await self._renew(conn, contract, key, question)
             return reply("CONFLICT", "CONTRACT_CHANGED", **new)
@@ -328,19 +376,24 @@ class Gate:
     async def _checks(
         self, conn: Conn, contract: Contract, key: str | int, question: asyncpg.Record
     ) -> asyncpg.Record:
-        """Whether the case has a write, the latest identical write by this principal inside
-        the contract's window, and every rule and cap that fails."""
+        """Whether the case has a write, the latest write that this one may repeat, and every
+        rule and cap that fails. A write repeats an identical one by the same principal inside
+        the contract's window. A reopened question is old, so there any later write for the
+        record counts."""
         # A new statement, so under READ COMMITTED it sees everything committed
         # before the row lock was granted.
-        failing = failing_sql(contract, await self._types(conn, contract), "v.args", "v.fixed")
+        types = await self._types(conn, contract)
+        failing = failing_sql(contract, types, "v.args", "v.fixed", lenient=True)
         target = contract.target
         checks = await conn.fetchrow(
             "select exists (select 1 from epoch.operations as o "
             "where o.case_id = $4 and o.status = 'COMMITTED') as used, "
             "(select o.operation_id from epoch.operations as o "
             "where o.contract = $5 and o.target_key = $6 and o.status = 'COMMITTED' "
-            "and o.principal = $7 and o.args = v.args "
+            "and (o.principal = $7 and o.args = v.args "
             "and $8 > 0 and o.created_at > now() - make_interval(mins => $8) "
+            "or $9 and o.created_at >= "
+            "(select f.created_at from epoch.questions as f where f.question_id = $4)) "
             f"order by o.created_at desc limit 1) as earlier, {failing} as failing "
             f"from {quote_table(target.table)} as t "
             "cross join (select $2::jsonb as args, $3::jsonb as fixed) as v "
@@ -353,6 +406,7 @@ class Gate:
             question["target_key"],
             self._principal,
             contract.duplicate_window_minutes,
+            question["offers"] > 0,
         )
         if checks is None:
             raise LookupError("a locked row has gone")
@@ -449,6 +503,9 @@ class Gate:
             types = self._column_types[contract.name] = await column_types(conn, contract)
         return types
 
+    async def _key(self, conn: Conn, contract: Contract, stored: str) -> str | int:
+        return int(stored) if await self._key_kind(conn, contract) == "integer" else stored
+
     async def _key_fits(self, conn: Conn, contract: Contract, key: object) -> bool:
         kind = await self._key_kind(conn, contract)
         if kind == "integer":
@@ -469,7 +526,9 @@ class Gate:
         """Store a question, or return None if there is no such record. One statement reads the
         facts, tests the rules and keeps both, so all of it describes the same row."""
         question_id = "q_" + secrets.token_urlsafe(16)
-        failing = failing_sql(contract, await self._types(conn, contract), "v.args", "v.fixed")
+        types = await self._types(conn, contract)
+        lenient = replaces is not None  # a value that the column no longer knows stays a no
+        failing = failing_sql(contract, types, "v.args", "v.fixed", lenient=lenient)
         key_column = quote_name(contract.target.key)
         stored = await conn.fetchrow(
             "insert into epoch.questions (question_id, case_id, principal, contract, "

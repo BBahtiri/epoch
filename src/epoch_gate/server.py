@@ -1,4 +1,4 @@
-"""The MCP face of the gate: an ask, a commit and a close tool per contract."""
+"""The MCP face of the gate: four tools per contract."""
 
 from __future__ import annotations
 
@@ -82,7 +82,14 @@ def _tools(contract: Contract, key_type: str) -> list[types.Tool]:
         ),
         annotations=types.ToolAnnotations(read_only_hint=False, idempotent_hint=True),
     )
-    return [ask, commit, close]
+    reopened = types.Tool(
+        name=f"{name}_reopened",
+        description="Returns one earlier refusal whose reasons have gone, with current facts and "
+        "a question_id, or found: false. Check with the customer before you commit.",
+        input_schema=_object_schema({}, []),
+        annotations=types.ToolAnnotations(read_only_hint=False, idempotent_hint=False),
+    )
+    return [ask, commit, close, reopened]
 
 
 def _result(payload: dict[str, Any], *, is_error: bool) -> types.CallToolResult:
@@ -149,7 +156,17 @@ def build_server(gate: Gate, key_types: Mapping[str, str]) -> Server:
             outcome = error("OUTCOME_UNKNOWN")
         return _outcome_result(outcome)
 
-    handlers = {"ask": ask, "commit": commit, "close": close}
+    async def reopened(contract: Contract, arguments: dict[str, Any]) -> types.CallToolResult:
+        if arguments:
+            return _outcome_result(error("INVALID_ARGS"))
+        try:
+            question = await gate.reopened(contract.name)
+        except Exception as failure:
+            _log.warning("reopened failed: %s", type(failure).__name__)
+            return _outcome_result(error("ASK_FAILED"))
+        return _result(asdict(question), is_error=False)
+
+    handlers = {"ask": ask, "commit": commit, "close": close, "reopened": reopened}
 
     async def call_tool(
         context: ServerRequestContext[Any], params: types.CallToolRequestParams
