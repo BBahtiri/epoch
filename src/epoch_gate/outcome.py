@@ -20,6 +20,7 @@ _MESSAGES = {
     "NOT_FOUND": "The record no longer exists.",
     "BUSY": "The record is busy. Nothing was written. Send the identical call again.",
     "OUTCOME_UNKNOWN": "The result is unknown. Send the identical call again to find out.",
+    "READ_FAILED": "The read failed. Nothing was written.",
     "INVALID_ARGS": "The arguments are not valid. Nothing was written.",
     "UNKNOWN_RECEIPT": "Read the record first. Nothing was written.",
     "DB_REFUSED": "The database refused the change. Nothing was written.",

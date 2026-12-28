@@ -37,13 +37,24 @@ def dsn():
     asyncio.run(_on_server(f"drop database {name} with (force)"))
 
 
-@pytest.fixture
-async def shop(dsn):
-    """A fresh shop schema and no epoch schema."""
+async def _fresh_shop() -> None:
     await helpers.sql("drop schema if exists shop cascade")
     await helpers.sql("drop schema if exists epoch cascade")
     await helpers.sql((SHOP / "schema.sql").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+async def shop(dsn):
+    """A fresh shop schema and no epoch schema."""
+    await _fresh_shop()
     return dsn
+
+
+@pytest.fixture
+def shop_only_database(dsn, monkeypatch):
+    """For the command line, which reads EPOCH_DSN and runs its own event loop."""
+    asyncio.run(_fresh_shop())
+    monkeypatch.setenv("EPOCH_DSN", dsn)
 
 
 @pytest.fixture
