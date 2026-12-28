@@ -7,8 +7,11 @@ from decimal import Decimal
 
 from pydantic import JsonValue
 
+CLOSE_REASONS = ("blocked", "customer_withdrew", "other")
+
 _MESSAGES = {
     "OK": "Done. Do not send this again.",
+    "NOTED": "Noted. Nothing was written.",
     "STALE": "Facts changed since you asked. Review `changed`, decide again, "
     "and use the new question_id.",
     "CONTRACT_CHANGED": "The rules for this action changed. Review `current` "
@@ -66,7 +69,7 @@ def answer(
 
 @dataclass(frozen=True)
 class Outcome:
-    status: str  # COMMITTED, CONFLICT, REJECTED or ERROR
+    status: str  # COMMITTED, CONFLICT, REJECTED, CLOSED or ERROR
     code: str
     operation_id: str | None = None
     replayed: bool = False
