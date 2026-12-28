@@ -110,6 +110,12 @@ class FollowUp(_Frozen):
     settle_minutes: Annotated[StrictInt, Field(ge=0, le=10_080)] = 10
     keep_days: Annotated[StrictInt, Field(ge=1, le=3_650)] = 30
 
+    @model_validator(mode="after")
+    def _kept_long_enough(self) -> FollowUp:
+        if self.keep_days * 24 * 60 <= max(self.answer_within_minutes, self.settle_minutes):
+            raise ValueError("keep_days must be longer than answer_within_minutes, settle_minutes")
+        return self
+
 
 class Contract(_Frozen):
     name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")]

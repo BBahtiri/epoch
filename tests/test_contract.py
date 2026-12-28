@@ -178,6 +178,8 @@ def test_follow_up_has_defaults_and_does_not_change_the_digest():
         {"settle_minutes": 10_081},
         {"keep_days": 3_651},
         {"settle_minutes": "10"},
+        {"answer_within_minutes": 1440, "keep_days": 1},  # deleted before it is answered
+        {"settle_minutes": 1440, "keep_days": 1},  # deleted before it can reopen
         {"remind": True},
     ],
 )

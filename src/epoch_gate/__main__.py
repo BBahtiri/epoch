@@ -1,4 +1,7 @@
-"""Command line: `epoch-gate init | check | serve | report`. The database comes from EPOCH_DSN."""
+"""Command line: `epoch-gate init | check | serve | watch | report`.
+
+The database comes from EPOCH_DSN.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +22,14 @@ from .db import OldLedger, create_pool, install
 from .gate import Gate
 from .report import as_text, build_report
 from .server import build_server
+from .watch import Watcher
+
+
+def _seconds(text: str) -> float:
+    seconds = float(text)
+    if not 0 < seconds <= 86_400:
+        raise ValueError
+    return seconds
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -29,19 +40,25 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("init", help="create the epoch schema")
     check = commands.add_parser("check", help="check contracts against the database")
     serve = commands.add_parser("serve", help="serve the contracts as MCP tools over stdio")
+    watch = commands.add_parser("watch", help="test refusals again and reopen them, until Ctrl+C")
+    watch.add_argument(
+        "--every", type=_seconds, default=60.0, metavar="SECONDS", help="default: 60"
+    )
     report = commands.add_parser("report", help="show how the questions ended")
-    for command in (check, serve, report):
+    for command in (check, serve, watch, report):
         command.add_argument("--contracts", type=Path, required=True, metavar="DIR")
     serve.add_argument("--principal", required=True, help="the identity this server writes as")
     return parser
 
 
-async def _problems(pool: asyncpg.Pool, contracts: dict[str, Contract]) -> list[str]:
+async def _problems(
+    pool: asyncpg.Pool, contracts: dict[str, Contract], *, watch: bool
+) -> list[str]:
     async with pool.acquire() as conn:
         return [
             f"{name}: {problem}"
             for name, contract in contracts.items()
-            for problem in await check_contract(conn, contract)
+            for problem in await check_contract(conn, contract, watch=watch)
         ]
 
 
@@ -58,7 +75,7 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
             async with pool.acquire() as conn:
                 print(as_text([await build_report(conn, c) for c in contracts.values()]))
             return 0
-        problems = await _problems(pool, contracts)
+        problems = await _problems(pool, contracts, watch=args.command == "watch")
         if problems:
             print("\n".join(problems), file=sys.stderr)
             return 1
@@ -68,6 +85,9 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
                     warning = f"nothing checks {column}, so a change to it goes unnoticed"
                     print(f"warning: {name}: {warning}", file=sys.stderr)
             print(f"contracts that fit: {', '.join(contracts)}", file=sys.stderr)
+            return 0
+        if args.command == "watch":
+            await Watcher(pool, contracts, every_s=args.every).run()
             return 0
         async with pool.acquire() as conn:
             key_types = {name: await key_type(conn, c) for name, c in contracts.items()}
@@ -92,6 +112,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         return asyncio.run(_run(args, dsn))
+    except KeyboardInterrupt:
+        if args.command != "watch":
+            raise
+        return 0  # the usual way to end it
     except (ContractError, OldLedger) as error:
         print(error, file=sys.stderr)
         return 1

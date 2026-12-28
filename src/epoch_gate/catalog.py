@@ -16,6 +16,10 @@ _LEDGER_PRIVILEGES = {
     "epoch.questions": ("SELECT", "INSERT", "UPDATE"),
     "epoch.operations": ("SELECT", "INSERT", "UPDATE"),
 }
+_WATCH_PRIVILEGES = {
+    "epoch.questions": ("SELECT", "UPDATE", "DELETE"),
+    "epoch.operations": ("SELECT", "DELETE"),
+}
 
 
 @dataclass(frozen=True)
@@ -87,8 +91,9 @@ def _type_problem(table: _Table, column: str, kind: type) -> str | None:
 
 
 class _Checker:
-    def __init__(self, conn: Conn) -> None:
+    def __init__(self, conn: Conn, *, writes: bool) -> None:
         self.conn = conn
+        self.writes = writes  # the watch only reads the application's tables
         self.problems: list[str] = []
 
     async def table(self, name: str) -> _Table | None:
@@ -113,6 +118,8 @@ class _Checker:
             self.problems.append(problem)
 
     async def privilege(self, table: _Table, column: str, privilege: str) -> None:
+        if privilege != "SELECT" and not self.writes:
+            return
         number = table.columns[column].number
         if not await self.conn.fetchval(
             "select has_column_privilege($1::oid, $2::smallint, $3)", table.oid, number, privilege
@@ -143,8 +150,12 @@ class _Checker:
                 await self.privilege(table, effect.column, "UPDATE")
                 self.check_type(table, effect.column, kind_of(contract, effect.value, effect.arg))
         # Locking a row also needs UPDATE on at least one column.
-        if not contract.effect and not await self.conn.fetchval(
-            "select has_any_column_privilege($1::oid, 'UPDATE')", table.oid
+        if (
+            self.writes
+            and not contract.effect
+            and not await self.conn.fetchval(
+                "select has_any_column_privilege($1::oid, 'UPDATE')", table.oid
+            )
         ):
             self.problems.append(f"no UPDATE privilege on {table.name}")
 
@@ -220,7 +231,8 @@ class _Checker:
             )
 
     async def ledger(self) -> None:
-        for name, privileges in _LEDGER_PRIVILEGES.items():
+        needed = _LEDGER_PRIVILEGES if self.writes else _WATCH_PRIVILEGES
+        for name, privileges in needed.items():
             table = await _find_table(self.conn, name)
             if isinstance(table, str):
                 self.problems.append("the epoch schema is missing: run `epoch-gate init`")
@@ -232,12 +244,14 @@ class _Checker:
                     self.problems.append(f"no {privilege} privilege on {name}")
 
 
-async def check_contract(conn: Conn, contract: Contract) -> list[str]:
-    """Every reason this contract would not work here. An empty list means it fits."""
-    checker = _Checker(conn)
+async def check_contract(conn: Conn, contract: Contract, *, watch: bool = False) -> list[str]:
+    """Every reason this contract would not work here, for serving it or for watching it.
+    An empty list means it fits."""
+    checker = _Checker(conn, writes=not watch)
     await checker.target(contract)
-    await checker.record(contract)
-    await checker.caps(contract)
+    if not watch:
+        await checker.record(contract)
+        await checker.caps(contract)
     await checker.ledger()
     return list(dict.fromkeys(checker.problems))
 
