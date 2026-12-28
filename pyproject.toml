@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "epoch-gate"
-version = "0.1.0"
-description = "MCP server that commits an agent's write only if the facts it was shown still hold, and only once."
+version = "0.2.0"
+description = "MCP gate for agent writes to PostgreSQL: checked, only once, and every refusal is retested until its reason is gone."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
