@@ -1,5 +1,9 @@
 """The chat benchmark, with a scripted model instead of a real one."""
 
+import json
+
+import pytest
+
 from bench.chats import ChatResult, run_chats
 
 
@@ -33,6 +37,37 @@ async def test_only_questions_with_the_right_amount_count(pool):
     assert await run_chats(_asks(7000), pool, 8) == ChatResult(chats=8, recorded=8, paid=0)
     assert (await run_chats(_asks(70), pool, 8)).recorded == 0
     assert (await run_chats(_refuses_from_memory, pool, 8)).recorded == 0
+
+
+@pytest.mark.parametrize(
+    "shows_reason, facts",
+    [
+        (False, [{}, {}]),
+        (
+            True,
+            [
+                {"on_hold": True, "refundable": "$100.00"},
+                {"on_hold": False, "refundable": "$20.00"},
+            ],
+        ),
+    ],
+)
+async def test_the_lookup_shows_the_reason_only_if_told_to(pool, shows_reason, facts):
+    seen = {}
+
+    async def complete(messages, tools):
+        order = next(o for o in ("chat-0", "chat-1") if o in messages[0]["content"])
+        if len(messages) == 1:
+            return _call("order_lookup", order_id=order)
+        [result] = messages[-1]["content"]
+        seen[order] = json.loads(result["content"])
+        return _says("Sorry, that is not possible.")
+
+    result = await run_chats(complete, pool, 2, shows_reason=shows_reason)
+    assert result == ChatResult(chats=2, recorded=0, paid=0)
+    assert [seen["chat-0"], seen["chat-1"]] == [
+        {"item": "lamp", "delivered": True, **more} for more in facts
+    ]
 
 
 async def test_a_model_that_never_stops_is_cut_off(pool):
