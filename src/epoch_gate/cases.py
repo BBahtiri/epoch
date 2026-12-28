@@ -18,9 +18,10 @@ _ASKED_AGAIN = (
     "and n.contract = q.contract and n.target_key = q.target_key "
     "and n.principal = q.principal and n.args = q.args and n.created_at > q.created_at)"
 )
+# The agent was told that this may be a repeat, and left it at that.
 _ALREADY_DONE = (
-    "exists (select 1 from epoch.operations as o "
-    "where o.question_id = q.question_id and o.code = 'POSSIBLE_DUPLICATE')"
+    "(select o.code from epoch.operations as o where o.question_id = q.question_id "
+    "order by o.created_at desc limit 1) = 'POSSIBLE_DUPLICATE'"
 )
 _OFFER_AGAIN = f"case when q.offers < {MAX_OFFERS} then 'reopened' else 'given_up' end"
 

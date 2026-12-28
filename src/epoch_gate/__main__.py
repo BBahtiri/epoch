@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import logging
 import os
 import sys
@@ -72,6 +73,8 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
             print("epoch schema is ready", file=sys.stderr)
             return 0
         if args.command == "report":
+            if isinstance(sys.stdout, io.TextIOWrapper):  # an old code page must not stop it
+                sys.stdout.reconfigure(errors="backslashreplace")
             async with pool.acquire() as conn:
                 print(as_text([await build_report(conn, c) for c in contracts.values()]))
             return 0

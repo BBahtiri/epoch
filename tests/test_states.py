@@ -1,6 +1,8 @@
 """What becomes of a question: closing, states and the report."""
 
 import asyncio
+import os
+import sys
 
 import pytest
 from conftest import SHOP
@@ -117,6 +119,20 @@ async def test_closing_a_question_in_use_can_be_retried(pool, contracts):
     assert (await g.close(C, q, "other")).code == "NOTED"
 
 
+@pytest.mark.parametrize("reason", ["blocked", "customer_withdrew", "other"])
+async def test_a_closed_question_writes_nothing(pool, contracts, reason):
+    g = Gate(pool, contracts, "a")
+    q = (await ask(g)).question_id
+    await g.close(C, q, reason)
+    await sql("update shop.orders set status = 'returned'")  # no way around it by a new question
+    before = await states(pool)
+    o = await g.commit(C, q)
+    assert (o.status, o.code, o.question_id) == ("CONFLICT", "QUESTION_CLOSED", None)
+    assert await refunds(pool) == []
+    assert await states(pool) == before
+    assert (await refund(g, 7000)).status == "COMMITTED"  # asking again is the way
+
+
 async def test_closing_an_older_question_closes_the_newest(pool, contracts):
     g = Gate(pool, contracts, "a")
     old = (await ask(g, 100)).question_id
@@ -148,6 +164,21 @@ async def test_report_lists_what_a_person_should_see(pool, contracts, dsn, monke
     assert "1  allowed, but nothing was written" in out
     assert "1  blocked, retested by `watch`" in out
     assert f'ord-7  {{"amount_minor": 7000}}  support-bot  {q.question_id}' in out
+
+
+async def test_the_report_survives_an_old_code_page(pool, contracts, dsn):
+    await pool.execute("update shop.orders set order_id = 'заказ-7'")
+    await ask(Gate(pool, contracts, "a"), key="заказ-7")
+    await time_passes(pool, 31)
+    report = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "epoch_gate", "report", "--contracts", str(SHOP / "contracts")),
+        env={**os.environ, "EPOCH_DSN": dsn, "PYTHONIOENCODING": "cp1252"},  # Windows, to a file
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await asyncio.wait_for(report.communicate(), 20)
+    assert (report.returncode, err) == (0, b"")
+    assert "заказ-7".encode("ascii", "backslashreplace") in out
 
 
 async def test_a_long_list_is_cut_and_caps_promise_no_watch(pool, contracts):
