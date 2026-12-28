@@ -57,6 +57,10 @@ async def _run(args: argparse.Namespace, dsn: str) -> int:
             print("\n".join(problems), file=sys.stderr)
             return 1
         if args.command == "check":
+            for name, contract in contracts.items():
+                for column in contract.unchecked_facts():
+                    warning = f"nothing checks {column}, so a change to it goes unnoticed"
+                    print(f"warning: {name}: {warning}", file=sys.stderr)
             print(f"contracts that fit: {', '.join(contracts)}", file=sys.stderr)
             return 0
         async with pool.acquire() as conn:

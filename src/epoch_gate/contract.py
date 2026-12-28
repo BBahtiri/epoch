@@ -21,7 +21,7 @@ from pydantic import (
 )
 
 INT64_MIN, INT64_MAX = -(2**63), 2**63 - 1
-RESERVED_ARGS = ("receipt_id", "distinct_from")
+RESERVED_ARGS = ("receipt_id", "question_id", "distinct_from")
 
 _PLAIN = r"[A-Za-z_][A-Za-z0-9_]{0,62}"
 Name = Annotated[str, Field(pattern=rf"^{_PLAIN}$")]
@@ -103,6 +103,14 @@ class Record(_Frozen):
     values: dict[Name, str]  # column -> "$key", "$operation_id" or an argument name
 
 
+class FollowUp(_Frozen):
+    """How long Epoch waits, in the life of a refusal."""
+
+    answer_within_minutes: Annotated[StrictInt, Field(ge=1, le=10_080)] = 30
+    settle_minutes: Annotated[StrictInt, Field(ge=0, le=10_080)] = 10
+    keep_days: Annotated[StrictInt, Field(ge=1, le=3_650)] = 30
+
+
 class Contract(_Frozen):
     name: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,40}$")]
     description: str
@@ -115,12 +123,15 @@ class Contract(_Frozen):
     effect: tuple[Effect, ...] = ()
     record: Record | None = None
     duplicate_window_minutes: Annotated[StrictInt, Field(ge=0)] = 10
+    follow_up: FollowUp = FollowUp()
 
     @model_validator(mode="after")
     def _consistent(self) -> Contract:
         for name in RESERVED_ARGS:
             if name in self.args:
                 raise ValueError(f"argument name {name} is reserved")
+        if self.target.key in self.args:
+            raise ValueError(f"argument {self.target.key} has the name of the key column")
         for column in self.guard:
             if column not in self.show:
                 raise ValueError(f"guard column {column} is not in show")
@@ -175,8 +186,16 @@ class Contract(_Frozen):
                     f"and {cap.table}.{cap.sum} = {cap.arg}"
                 )
 
+    def unchecked_facts(self) -> tuple[str, ...]:
+        """Shown columns that may change between question and write without anyone noticing."""
+        checked = {*self.guard, *(rule.column for rule in self.require)}
+        checked |= {cap.max_column for cap in self.caps}
+        return tuple(column for column in self.show if column not in checked)
+
     def digest(self) -> str:
-        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        """Names the rules. Waiting times are not rules, so changing them keeps questions valid."""
+        rules = self.model_dump(mode="json", exclude={"follow_up"})
+        canonical = json.dumps(rules, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
 
     def validate_args(self, raw: Mapping[str, object]) -> dict[str, int | str | bool]:

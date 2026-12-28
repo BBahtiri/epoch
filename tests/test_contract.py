@@ -27,7 +27,8 @@ def test_example_contract_loads():
         {"name": "Refund-Reserve"},  # must match ^[a-z][a-z0-9_]{0,40}$
         {"guard": ["total_minor"]},  # not in show
         {"target": {"table": 'orders"; --', "key": "order_id"}},  # schema.table of plain names
-        {"args": {**RAW["args"], "receipt_id": {"type": "string"}}},  # reserved
+        {"args": {**RAW["args"], "question_id": {"type": "string"}}},  # reserved
+        {"args": {**RAW["args"], "order_id": {"type": "string"}}},  # the key column
         {"args": {**RAW["args"], "distinct_from": {"type": "string"}}},  # reserved
         {"effect": [], "record": None},  # nothing to write
         {"require": [{"code": "X", "column": "hold", "op": "eq"}]},  # one of value, arg
@@ -153,3 +154,41 @@ def test_cap_that_its_own_writes_would_not_count_is_refused(record):
     # Without the record row, every write would see the same sum and pass the cap.
     with pytest.raises(ContractError):
         parse_contract({**RAW, "caps": [CAP], "record": record})
+
+
+def test_follow_up_has_defaults_and_does_not_change_the_digest():
+    plain = parse_contract({k: v for k, v in RAW.items() if k != "follow_up"})
+    assert plain.follow_up.model_dump() == {
+        "answer_within_minutes": 30,
+        "settle_minutes": 10,
+        "keep_days": 30,
+    }
+    assert plain == parse_contract(RAW)  # the example spells out the defaults
+    patient = parse_contract({**RAW, "follow_up": {"answer_within_minutes": 60}})
+    assert patient.follow_up.settle_minutes == 10 and patient.digest() == plain.digest()
+
+
+@pytest.mark.parametrize(
+    "follow_up",
+    [
+        {"answer_within_minutes": 0},
+        {"settle_minutes": -1},
+        {"keep_days": 0},
+        {"answer_within_minutes": 10_081},  # a week is the most
+        {"settle_minutes": 10_081},
+        {"keep_days": 3_651},
+        {"settle_minutes": "10"},
+        {"remind": True},
+    ],
+)
+def test_bad_follow_up_is_refused(follow_up):
+    with pytest.raises(ContractError):
+        parse_contract({**RAW, "follow_up": follow_up})
+
+
+def test_shown_facts_that_nothing_checks_are_named():
+    assert parse_contract(RAW).unchecked_facts() == ()
+    loose = parse_contract({**RAW, "show": [*RAW["show"], "rate"], "guard": ["hold"]})
+    assert loose.unchecked_facts() == ("currency", "status", "rate")
+    capped = load_contract(EXAMPLES.parent / "capped" / "refund_capped.yaml")
+    assert capped.unchecked_facts() == ()

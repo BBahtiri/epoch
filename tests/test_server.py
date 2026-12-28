@@ -141,3 +141,11 @@ def test_an_unreachable_database_is_reported_without_a_traceback(monkeypatch, ca
     assert main(["init"]) == 1
     err = capsys.readouterr().err
     assert "database" in err and "secret" not in err
+
+
+def test_check_warns_about_a_fact_that_nothing_checks(shop_only_database, tmp_path, capsys):
+    text = (CONTRACTS / "refund_reserve.yaml").read_text(encoding="utf-8")
+    loose = text.replace("guard: [currency, status, hold]", "guard: [currency, hold]")
+    (tmp_path / "c.yaml").write_text(loose, encoding="utf-8")
+    assert main(["init"]) == 0 and main(["check", "--contracts", str(tmp_path)]) == 0
+    assert "warning: refund_reserve: nothing checks status" in capsys.readouterr().err
