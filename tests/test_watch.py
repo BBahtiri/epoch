@@ -4,6 +4,7 @@ import asyncio
 import os
 import signal
 import sys
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 import pytest
@@ -30,6 +31,10 @@ from epoch_gate.watch import Checked, Watcher
 C = "refund_reserve"
 HOLD = "update shop.orders set hold = true"
 FREE = "update shop.orders set hold = false"
+WATCH_GRANTS = (
+    "grant usage on schema shop, epoch to {role}; grant select on shop.orders to {role};"
+    "grant select, update, delete on epoch.questions, epoch.operations to {role}"
+)
 
 
 @pytest.fixture
@@ -39,6 +44,27 @@ async def blocked(pool, contracts):
     gate = Gate(pool, contracts, "a")
     assert (await ask(gate)).failing == ["HOLD"]
     return gate
+
+
+@pytest.fixture
+async def watch_role(pool):
+    role = "epoch_test_watch"
+    await sql(f"drop role if exists {role}")
+    await sql(f"create role {role} login password 'watch'")
+    yield role
+    await sql(f"drop owned by {role}")
+    await sql(f"drop role {role}")
+
+
+@asynccontextmanager
+async def own_pool(dsn, role):
+    server = urlsplit(dsn)
+    host = server.netloc.rpartition("@")[2]
+    own = await create_pool(server._replace(netloc=f"{role}:watch@{host}").geturl())
+    try:
+        yield own
+    finally:
+        await own.close()
 
 
 async def settle(pool, watcher, minutes=11):
@@ -92,6 +118,18 @@ async def test_a_refused_write_is_watched_too(pool, contracts, bad, good, code):
     assert o.code == code and len(o.failing) == 1
     await sql(f"update shop.orders set {good}")
     assert (await settle(pool, Watcher(pool, contracts))).reopened == 1
+
+
+async def test_a_second_request_during_the_hold_comes_back(pool, contracts):
+    g, w = Gate(pool, contracts, "a"), Watcher(pool, contracts)
+    first = await refund(g, 2000)
+    await sql(HOLD)
+    second = (await ask(g, 2000)).question_id
+    assert (await g.commit(C, second)).code == "POSSIBLE_DUPLICATE"
+    assert (await g.commit(C, second, first.operation_id)).code == "HOLD"
+    assert await states(pool) == ["written", "blocked"]
+    await sql(FREE)
+    assert (await settle(pool, w)).reopened == 1
 
 
 async def test_a_withdrawn_or_overtaken_question_stays_closed(pool, contracts, blocked):
@@ -233,51 +271,60 @@ async def test_a_silent_network_does_not_stop_the_watch(pool, contracts):
             relayed.terminate()
 
 
-async def test_the_watch_needs_to_delete(pool, contracts):
-    role = "epoch_test_watch"
-    await sql(f"drop role if exists {role}")
-    await sql(f"create role {role}")
-    try:
-        await sql(
-            f"grant usage on schema shop, epoch to {role};"
-            f"grant select, insert, update on all tables in schema shop, epoch to {role}"
-        )
-        async with pool.acquire() as c, c.transaction():
-            await c.execute(f"set local role {role}")
-            assert await check_contract(c, contracts[C]) == []
-            assert await check_contract(c, contracts[C], watch=True) == [
-                "no DELETE privilege on epoch.questions",
-                "no DELETE privilege on epoch.operations",
-            ]
-    finally:
-        await sql(f"drop owned by {role}")
-        await sql(f"drop role {role}")
+async def test_a_write_during_the_deletion_is_kept(pool, contracts, dsn, watch_role):
+    g = Gate(pool, contracts, "a")
+    q = (await ask(g)).question_id
+    await time_passes(pool, 31 * 24 * 60)
+    # The watch has read this old question, but waits here before it locks it.
+    await sql(
+        f"{WATCH_GRANTS.format(role=watch_role)};"
+        "create function epoch.pause() returns boolean language plpgsql as $$ begin "
+        "if current_query() like '%for update of q%' then "
+        "perform pg_advisory_xact_lock_shared(7); end if; return true; end $$;"
+        "alter table epoch.questions enable row level security;"
+        f"create policy pause on epoch.questions to {watch_role} using (epoch.pause())"
+    )
+    async with own_pool(dsn, watch_role) as own:
+        async with locked_by_another_system("select pg_advisory_xact_lock(7)"):
+            check = asyncio.create_task(Watcher(own, contracts).check())
+            waits = (
+                "select exists (select from pg_locks where locktype = 'advisory' and not granted)"
+            )
+            while not await pool.fetchval(waits):
+                assert not check.done()
+                await asyncio.sleep(0.01)
+            assert (await g.commit(C, q)).status == "COMMITTED"
+        assert (await check)[C] == Checked(0, 0)
+    assert await states(pool) == ["written"]
+    assert (await g.commit(C, q)).replayed
+    assert await refunds(pool) == [7000]
 
 
-async def test_the_watch_only_reads_the_applications_tables(pool, contracts, dsn, blocked):
-    role = "epoch_test_watch"
-    await sql(f"drop role if exists {role}")
-    await sql(f"create role {role} login password 'watch'")
-    try:
-        await sql(
-            f"grant usage on schema shop, epoch to {role}; grant select on shop.orders to {role};"
-            f"grant select, update, delete on epoch.questions, epoch.operations to {role}"
-        )
-        server = urlsplit(dsn)
-        host = server.netloc.rpartition("@")[2]
-        own = await create_pool(server._replace(netloc=f"{role}:watch@{host}").geturl())
-        try:
-            async with own.acquire() as conn:
-                assert await check_contract(conn, contracts[C], watch=True) == []
-            await sql(FREE)
-            assert await settle(pool, Watcher(own, contracts)) == Checked(1, 0)
-            await time_passes(pool, 31 * 24 * 60)
-            assert (await Watcher(own, contracts).check())[C] == Checked(0, 1)
-        finally:
-            await own.close()
-    finally:
-        await sql(f"drop owned by {role}")
-        await sql(f"drop role {role}")
+async def test_the_watch_needs_to_delete(pool, contracts, watch_role):
+    await sql(
+        f"grant usage on schema shop, epoch to {watch_role};"
+        f"grant select, insert, update on all tables in schema shop, epoch to {watch_role}"
+    )
+    async with pool.acquire() as c, c.transaction():
+        await c.execute(f"set local role {watch_role}")
+        assert await check_contract(c, contracts[C]) == []
+        assert await check_contract(c, contracts[C], watch=True) == [
+            "no DELETE privilege on epoch.questions",
+            "no DELETE privilege on epoch.operations",
+        ]
+
+
+async def test_the_watch_only_reads_the_applications_tables(
+    pool, contracts, dsn, blocked, watch_role
+):
+    await sql(WATCH_GRANTS.format(role=watch_role))
+    async with own_pool(dsn, watch_role) as own:
+        async with own.acquire() as conn:
+            assert await check_contract(conn, contracts[C], watch=True) == []
+        await sql(FREE)
+        assert await settle(pool, Watcher(own, contracts)) == Checked(1, 0)
+        await time_passes(pool, 31 * 24 * 60)
+        assert (await Watcher(own, contracts).check())[C] == Checked(0, 1)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no way to send Ctrl+C to one process")

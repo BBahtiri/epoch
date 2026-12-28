@@ -279,7 +279,7 @@ class Gate:
         async with self._transaction() as conn:
             question = await conn.fetchrow(
                 "select question_id, case_id, successor, contract_digest, target_key, args, seen, "
-                "offers from epoch.questions "
+                "offers, closed from epoch.questions "
                 "where question_id = $1 and principal = $2 and contract = $3 for no key update",
                 question_id,
                 self._principal,
@@ -342,6 +342,8 @@ class Gate:
             return reply("CONFLICT", "QUESTION_USED")
         if question["successor"] is not None:
             return reply("CONFLICT", "QUESTION_REPLACED")
+        if question["closed"] is not None:
+            return reply("CONFLICT", "QUESTION_CLOSED")
         if question["contract_digest"] != contract.digest():
             if not contract.accepts(question["args"]):
                 # A successor could then write what the new contract forbids.

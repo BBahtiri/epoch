@@ -19,6 +19,8 @@ _MESSAGES = {
     "QUESTION_OUTDATED": "The arguments for this action changed, and this question no longer fits "
     "them. Nothing was written. Ask again.",
     "QUESTION_USED": "This question already produced a write. For a separate action, ask again.",
+    "QUESTION_CLOSED": "This question was closed. Nothing was written. If it is wanted after all, "
+    "ask again.",
     "QUESTION_REPLACED": "A newer question took the place of this one. Nothing was written. "
     "Ask again.",
     "POSSIBLE_DUPLICATE": "A write like this already went through. If yours is a separate action, "

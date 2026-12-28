@@ -26,14 +26,14 @@ agent four tools per contract:
   unchanged and the rules hold, writes, and records the outcome, all in one transaction. The
   amount comes from the stored question.
 - `refund_reserve_close(question_id, reason)` says why nothing was written: `blocked`,
-  `customer_withdrew` or `other`. It is optional. Without it, a question that is not written
-  within 30 minutes counts as a no.
+  `customer_withdrew` or `other`. After that, this `question_id` writes nothing any more. It is
+  optional: a question that is not written within 30 minutes counts as a no by itself.
 - `refund_reserve_reopened()` lends the agent one earlier no whose reason is gone, with current
   facts and a new `question_id`.
 
-A commit replies `COMMITTED`, `CONFLICT` (for example `STALE` or `POSSIBLE_DUPLICATE`, with the
-current facts and a new `question_id`), `REJECTED` (a rule fails) or `ERROR`. Sending the
-identical call again never writes twice.
+A commit replies `COMMITTED`, `CONFLICT` (for example `STALE`, with the current facts and a new
+`question_id`, or `POSSIBLE_DUPLICATE`, which the agent has to confirm), `REJECTED` (a rule
+fails) or `ERROR`. Sending the identical call again never writes twice.
 
 Two commands are for you:
 
@@ -196,8 +196,9 @@ What Epoch does not do:
 - Asking twice for the same thing is caught by the duplicate check only within its time window and
   for the same principal.
 - Epoch stores the facts, the arguments and the reason codes of a refusal, but not the
-  conversation. Refusals are deleted after `keep_days`, and only while `watch` runs. Questions
-  with a write stay, because they protect against repeated writes.
+  conversation. Refusals are deleted after `keep_days`, but only while `watch` runs, and only for
+  the contracts it loads. Questions with a write stay, because they protect against repeated
+  writes.
 - Not covered: agents with direct database access, effects outside the database, and poor
   decisions on current facts.
 

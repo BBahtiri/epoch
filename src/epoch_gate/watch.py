@@ -142,12 +142,20 @@ class Watcher:
             contract.name,
             contract.follow_up.keep_days,
         )
-        if old:
-            cases = [row["case_id"] for row in old]
-            for table in ("epoch.operations", "epoch.questions"):
-                await conn.execute(
-                    f"delete from {table} where contract = $1 and case_id = any($2::text[])",
-                    contract.name,
-                    cases,
-                )
-        return len(old)
+        if not old:
+            return 0
+        # A new statement, so it sees a write that finished before the questions were locked.
+        rows = await conn.fetch(
+            "select c.case_id from unnest($1::text[]) as c (case_id) "
+            "where not exists (select 1 from epoch.operations as o "
+            "where o.case_id = c.case_id and o.status = 'COMMITTED')",
+            [row["case_id"] for row in old],
+        )
+        cases = [row["case_id"] for row in rows]
+        for table in ("epoch.operations", "epoch.questions"):
+            await conn.execute(
+                f"delete from {table} where contract = $1 and case_id = any($2::text[])",
+                contract.name,
+                cases,
+            )
+        return len(cases)
