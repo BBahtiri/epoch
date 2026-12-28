@@ -1,5 +1,5 @@
 name: refund_reserve
-description: Reserve refund credit on an order.
+description: Reserve refund credit on an order. amount_minor is in cents, so $70 is 7000.
 target: {table: shop.orders, key: order_id}
 show: [remaining_minor, currency, status, hold]   # returned by the read tool
 guard: [currency, status, hold]                   # must be unchanged since the read
@@ -15,3 +15,7 @@ record:
   table: shop.refunds
   values: {order_id: $key, amount_minor: amount_minor, operation_id: $operation_id}
 duplicate_window_minutes: 10
+follow_up:
+  answer_within_minutes: 30   # after that, a question without a write counts as a no
+  settle_minutes: 10          # the rules must pass this long before a question reopens
+  keep_days: 30               # then the refusal is deleted
