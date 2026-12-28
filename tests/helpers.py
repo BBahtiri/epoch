@@ -1,6 +1,7 @@
 """Shared helpers. conftest.py sets DSN to the throwaway test database."""
 
 import asyncio
+from contextlib import asynccontextmanager
 
 import asyncpg
 
@@ -40,3 +41,29 @@ async def race(pool, contracts, writers, amount, contract="refund_reserve"):
     receipts = [(await gate.read(contract, "ord-7")).receipt_id for gate in gates]
     calls = zip(gates, receipts, strict=True)
     return await asyncio.gather(*[refund(g, amount, r, contract) for g, r in calls])
+
+
+def fail_at(point: str, error: Exception, times: int):
+    """A fault that raises `error` the first `times` times that `point` is reached."""
+    left = times
+
+    async def fault(reached: str) -> None:
+        nonlocal left
+        if reached == point and left:
+            left -= 1
+            raise error
+
+    return fault
+
+
+@asynccontextmanager
+async def locked_by_another_system(query: str = "select * from shop.orders for update"):
+    conn = await asyncpg.connect(DSN)
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        await conn.execute(query)
+        yield
+    finally:
+        await transaction.rollback()
+        await conn.close()

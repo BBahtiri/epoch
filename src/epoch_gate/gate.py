@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
+import random
 import secrets
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 import asyncpg
 from asyncpg.exceptions._base import DataError as ArgumentEncodingError
+from asyncpg.exceptions._base import InternalClientError
 
 from .catalog import key_type
 from .contract import Contract, InvalidArgs, is_storable_text
@@ -29,7 +33,23 @@ _REFUSALS = (
     asyncpg.InsufficientPrivilegeError,
     ArgumentEncodingError,
 )
+# Nothing was written and the same call can simply run again.
+_COLLISIONS = (asyncpg.DeadlockDetectedError, asyncpg.SerializationError)
+_TIMEOUTS = (asyncpg.LockNotAvailableError, asyncpg.QueryCanceledError)
+# The connection broke, so the commit may or may not have happened.
+_LOST = (
+    OSError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.AdminShutdownError,
+    asyncpg.CrashShutdownError,
+    asyncpg.CannotConnectNowError,
+    asyncpg.InterfaceError,
+    InternalClientError,  # what asyncpg raises when the server drops the session mid-transaction
+)
+_ATTEMPTS = 3
 _OPERATORS = {"eq": "=", "ne": "<>", "gte": ">=", "lte": "<="}
+
+_log = logging.getLogger("epoch_gate")
 
 
 def operation_id(
@@ -110,10 +130,30 @@ class Gate:
             checked = found.validate_args(args)
         except InvalidArgs:
             return error("INVALID_ARGS")
-        try:
-            return await self._attempt(found, receipt_id, checked, distinct_from)
-        except _REFUSALS:
-            return error("DB_REFUSED")
+        for attempt in range(1, _ATTEMPTS + 1):
+            try:
+                result = await self._attempt(found, receipt_id, checked, distinct_from)
+                await self._at("after_commit")
+                return result
+            except _COLLISIONS:
+                if attempt < _ATTEMPTS:
+                    await asyncio.sleep(random.uniform(0.01, 0.05))
+            except _TIMEOUTS:
+                return error("BUSY")
+            except _REFUSALS:
+                return error("DB_REFUSED")
+            except _LOST:
+                return error("OUTCOME_UNKNOWN")
+            except asyncpg.PostgresError as refused:
+                # Any other error reply aborts the transaction. No message: it may hold data.
+                _log.warning("database refused: %s %s", type(refused).__name__, refused.sqlstate)
+                return error("DB_REFUSED")
+        return error("BUSY")
+
+    async def _at(self, point: str) -> None:
+        """Where tests make things go wrong."""
+        if self._fault is not None:
+            await self._fault(point)
 
     async def _attempt(
         self,
@@ -138,10 +178,11 @@ class Gate:
             )
             if receipt is None:
                 return error("UNKNOWN_RECEIPT")
-            await conn.execute(
+            claimed = await conn.fetchval(
                 "insert into epoch.operations (operation_id, receipt_id, principal, contract, "
                 "target_key, args, status, code, result) "
-                "values ($1, $2, $3, $4, $5, $6, 'PENDING', '', '{}')",
+                "values ($1, $2, $3, $4, $5, $6, 'PENDING', '', '{}') "
+                "on conflict (operation_id) do nothing returning operation_id",
                 operation,
                 receipt_id,
                 self._principal,
@@ -149,7 +190,14 @@ class Gate:
                 receipt["target_key"],
                 args,
             )
-            result = await self._decide(conn, contract, receipt, operation, args)
+            if claimed is None:  # this exact call already ran: hand back what it got
+                first = await conn.fetchval(
+                    "select result from epoch.operations where operation_id = $1", operation
+                )
+                return Outcome(**first, replayed=True)
+            result = await self._decide(
+                conn, contract, receipt_id, receipt, operation, args, distinct_from
+            )
             await conn.execute(
                 "update epoch.operations set status = $2, code = $3, result = $4 "
                 "where operation_id = $1",
@@ -158,15 +206,18 @@ class Gate:
                 result.code,
                 result.stored(),
             )
+            await self._at("before_commit")
         return result
 
     async def _decide(
         self,
         conn: Conn,
         contract: Contract,
+        receipt_id: str,
         receipt: asyncpg.Record,
         operation: str,
         args: dict[str, int | str | bool],
+        distinct_from: str | None,
     ) -> Outcome:
         kind = await self._key_kind(conn, contract)
         key: str | int = receipt["target_key"]
@@ -177,6 +228,13 @@ class Gate:
         if row is None:
             return outcome("REJECTED", "NOT_FOUND", operation_id=operation)
         current = agent_facts({column: row[column] for column in contract.show})
+        # The row is locked, so any other write with this receipt has committed by now.
+        if await conn.fetchval(
+            "select exists (select 1 from epoch.operations "
+            "where receipt_id = $1 and status = 'COMMITTED')",
+            receipt_id,
+        ):
+            return await self._conflict(conn, contract, key, "RECEIPT_USED", operation, current)
         if receipt["contract_digest"] != contract.digest():
             return await self._conflict(conn, contract, key, "CONTRACT_CHANGED", operation, current)
         seen = receipt["seen"]
@@ -187,6 +245,11 @@ class Gate:
                 if not _same(seen[column], row[column])
             }
             return await self._conflict(conn, contract, key, "STALE", operation, current, changed)
+        earlier = await self._same_recent_write(conn, contract, receipt["target_key"], args)
+        if earlier is not None and earlier != distinct_from:
+            return await self._conflict(
+                conn, contract, key, "POSSIBLE_DUPLICATE", operation, current, duplicate_of=earlier
+            )
         broken = await self._broken_rule(conn, contract, key, args)
         if broken is not None:
             return outcome("REJECTED", broken, operation_id=operation, current=current)
@@ -203,6 +266,7 @@ class Gate:
         operation: str,
         current: dict[str, Any],
         changed: dict[str, Any] | None = None,
+        duplicate_of: str | None = None,
     ) -> Outcome:
         """A conflict comes with a new receipt, so the agent can decide again at once."""
         issued = await self._issue_receipt(conn, contract, key)
@@ -213,7 +277,31 @@ class Gate:
             current=current,
             changed=changed,
             receipt_id=issued[0] if issued else None,
+            duplicate_of=duplicate_of,
         )
+
+    async def _same_recent_write(
+        self,
+        conn: Conn,
+        contract: Contract,
+        target_key: str,
+        args: dict[str, int | str | bool],
+    ) -> str | None:
+        """The latest identical write by this principal inside the contract's window."""
+        if not contract.duplicate_window_minutes:
+            return None
+        earlier: str | None = await conn.fetchval(
+            "select operation_id from epoch.operations "
+            "where principal = $1 and contract = $2 and target_key = $3 and args = $4 "
+            "and status = 'COMMITTED' and created_at > now() - make_interval(mins => $5) "
+            "order by created_at desc limit 1",
+            self._principal,
+            contract.name,
+            target_key,
+            args,
+            contract.duplicate_window_minutes,
+        )
+        return earlier
 
     async def _row(
         self,

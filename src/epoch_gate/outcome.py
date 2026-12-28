@@ -13,7 +13,13 @@ _MESSAGES = {
     "and use the new receipt.",
     "CONTRACT_CHANGED": "The rules for this action changed. Review `current` "
     "and use the new receipt.",
+    "RECEIPT_USED": "This receipt already produced a write. Review `current` "
+    "before using the new receipt.",
+    "POSSIBLE_DUPLICATE": "You already did exactly this recently. If this is a separate action, "
+    "send it again with `distinct_from` set to `duplicate_of`.",
     "NOT_FOUND": "The record no longer exists.",
+    "BUSY": "The record is busy. Nothing was written. Send the identical call again.",
+    "OUTCOME_UNKNOWN": "The result is unknown. Send the identical call again to find out.",
     "INVALID_ARGS": "The arguments are not valid. Nothing was written.",
     "UNKNOWN_RECEIPT": "Read the record first. Nothing was written.",
     "DB_REFUSED": "The database refused the change. Nothing was written.",
